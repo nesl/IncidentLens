@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "incidentlens"
+version = "0.1.0"
+description = "Streaming inference of city-scale incidents from heterogeneous observations"
+requires-python = ">=3.10"
+dependencies = ["urban-observations>=0.1"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["detection*", "utilities*"]
+
+[tool.setuptools.package-data]
+"*" = ["*.json", "*.txt", "*.html"]

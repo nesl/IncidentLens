@@ -1,0 +1,27 @@
+{
+    "population": {
+        "population": 4
+    },
+    "elevation_meters": {
+        "elevation_meters": 477.0
+    },
+    "buildings": {
+        "buildings": 1,
+        "Local_Law_Enforcement": 1,
+        "National Inventory of Dams": 1,
+        "cellular": 1,
+        "Power_Plants": 1,
+        "Integrated Compliance Information System (ICIS) Wastewater Treatment Plants": 1,
+        "Hospitals": 1,
+        "Aviation Facilities": 1,
+        "Private Schools": 1,
+        "Principal Ports": 1,
+        "Fire and Emergency Medical Service (EMS) Stations": 1,
+        "COFC": 1
+    },
+    "roads": {
+        "roads": 10,
+        "Local Roads": 10,
+        "Primary Roads": 5
+    }
+}

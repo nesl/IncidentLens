@@ -1,0 +1,23 @@
+{
+  "other event": 0.05,
+  "active shooter situation": 0.01,
+  "administrative activity": 0.02,
+  "air hazard": 0.1,
+  "air quality": 0.15,
+  "chemical fire": 0.2,
+  "chemical hazard": 0.25,
+  "contaminated water": 0.3,
+  "contamination": 0.35,
+  "disease outbreak": 0.05,
+  "environmental issue": 0.4,
+  "fire": 0.05,
+  "health issue": 0.1,
+  "industrial fire": 0.15,
+  "infrastructure": 0.05,
+  "public health": 0.2,
+  "radiation": 0.05,
+  "radioactive material release": 0.1,
+  "radiological fire": 0.15,
+  "toxic spill": 0.5,
+  "waste management": 0.2
+}

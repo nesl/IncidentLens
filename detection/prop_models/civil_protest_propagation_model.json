@@ -1,0 +1,104 @@
+{
+  "constructor": {
+    "allowed_model_names": [
+      "field_anisotropic_kernel",
+      "field_radial_decay",
+      "local_static_presence",
+      "network_pedestrian_diffusion",
+      "network_road_diffusion"
+    ],
+    "backend": "langchain",
+    "model_name": "gpt-5.4"
+  },
+  "created_at": "2026-06-01T17:21:20Z",
+  "effect_models": [
+    {
+      "confidence_level": "high",
+      "confidence_score": 1.0,
+      "effect": "road_blockage_or_barricade",
+      "model_family": "network",
+      "model_name": "network_road_diffusion",
+      "output_semantics": "C_road_blockage_or_barricade(g,t|h_j) in [0,1]",
+      "parameters": {
+        "diffusion_speed_kmph": 3.0,
+        "directionality": "bidirectional",
+        "hop_decay": 0.7,
+        "max_hops": 2,
+        "network_type": "road",
+        "peak_intensity": 0.95,
+        "time_decay_hours": 4.0
+      },
+      "rationale": "Civil protests commonly create localized street closures and barricades that propagate along nearby road links around the gathering area.",
+      "runtime_bindings": [
+        "source_latitude",
+        "source_longitude",
+        "start_time"
+      ]
+    },
+    {
+      "confidence_level": "medium",
+      "confidence_score": 0.6,
+      "effect": "high_pedestrian_density",
+      "model_family": "network",
+      "model_name": "network_pedestrian_diffusion",
+      "output_semantics": "C_high_pedestrian_density(g,t|h_j) in [0,1]",
+      "parameters": {
+        "diffusion_speed_kmph": 2.5,
+        "directionality": "bidirectional",
+        "hop_decay": 0.75,
+        "max_hops": 3,
+        "network_type": "pedestrian",
+        "peak_intensity": 0.85,
+        "time_decay_hours": 3.0
+      },
+      "rationale": "Crowd concentration is a reusable default for civil protests and is best represented as pedestrian movement and accumulation over nearby walkable paths.",
+      "runtime_bindings": [
+        "source_latitude",
+        "source_longitude",
+        "start_time"
+      ]
+    },
+    {
+      "confidence_level": "medium",
+      "confidence_score": 0.6,
+      "effect": "stopped_or_slow_traffic",
+      "model_family": "network",
+      "model_name": "network_road_diffusion",
+      "output_semantics": "C_stopped_or_slow_traffic(g,t|h_j) in [0,1]",
+      "parameters": {
+        "diffusion_speed_kmph": 8.0,
+        "directionality": "upstream",
+        "hop_decay": 0.8,
+        "max_hops": 4,
+        "network_type": "road",
+        "peak_intensity": 0.7,
+        "time_decay_hours": 2.5
+      },
+      "rationale": "Traffic slowdown is a common secondary effect of protest-related road closures and tends to back up upstream through the road network.",
+      "runtime_bindings": [
+        "source_latitude",
+        "source_longitude",
+        "start_time"
+      ]
+    }
+  ],
+  "incident_type": "civil protest",
+  "max_effect_models": 3,
+  "model_scope": "incident_type_template",
+  "reusable_across_hypotheses": true,
+  "runtime_binding_policy": {
+    "description": "This file is reusable for the incident type. Bind source_latitude, source_longitude, and start_time from each concrete source hypothesis when instantiating the model.",
+    "required_bindings": [
+      "source_latitude",
+      "source_longitude",
+      "start_time"
+    ]
+  },
+  "runtime_bindings": [
+    "source_latitude",
+    "source_longitude",
+    "start_time"
+  ],
+  "schema_version": "incident_propagation_template.v1",
+  "template_scope": "incident_type"
+}

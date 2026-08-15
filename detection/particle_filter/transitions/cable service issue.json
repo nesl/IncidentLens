@@ -1,0 +1,18 @@
+{
+  "other event": 0.05,
+  "administrative activity": 0.1,
+  "communications service disruption": 0.7,
+  "cybercrime threat": 0.3,
+  "emergency telephone outage": 0.4,
+  "internet service": 0.6,
+  "landline service": 0.5,
+  "mobile communication": 0.4,
+  "network message notification": 0.2,
+  "public service issue": 0.3,
+  "public transit issue": 0.1,
+  "radio transmitter": 0.1,
+  "satellite service": 0.2,
+  "telephone": 0.5,
+  "traffic": 0.1,
+  "transportation": 0.1
+}

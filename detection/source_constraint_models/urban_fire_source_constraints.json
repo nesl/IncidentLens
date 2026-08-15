@@ -1,0 +1,82 @@
+{
+  "absolute_constraints": [],
+  "available_static_layers": [
+    "buildings",
+    "elevation_meters",
+    "population",
+    "roads"
+  ],
+  "constructor": {
+    "backend": "langchain",
+    "model_name": "gpt-5.4"
+  },
+  "incident_type": "urban fire",
+  "schema_version": "source_constraint_model.v1",
+  "semantics": {
+    "absolute_constraints": "Hard filters over possible source cells when the corresponding static layer is available.",
+    "weighted_preferences": "Soft preferences in [0,1] used to bias sampling and proposal weight."
+  },
+  "template_scope": "incident_type",
+  "weighted_preferences": [
+    {
+      "direction": "higher",
+      "feature_path": "buildings.buildings",
+      "rationale": "Urban fires are most likely to originate where structures are present.",
+      "weight": 0.96
+    },
+    {
+      "direction": "higher",
+      "feature_path": "population.population",
+      "rationale": "Urban fires are more likely in populated areas with concentrated human activity.",
+      "weight": 0.82
+    },
+    {
+      "direction": "higher",
+      "feature_path": "roads.roads",
+      "rationale": "Urban fire sources often occur near developed street networks.",
+      "weight": 0.58
+    },
+    {
+      "direction": "higher",
+      "feature_path": "roads.Local Roads",
+      "rationale": "Residential and neighborhood fire sources are often associated with local streets.",
+      "weight": 0.54
+    },
+    {
+      "direction": "higher",
+      "feature_path": "roads.Primary Roads",
+      "rationale": "Some urban fires occur near major corridors, but this is less specific than general development.",
+      "weight": 0.32
+    },
+    {
+      "direction": "present",
+      "feature_path": "buildings.Hospitals",
+      "rationale": "Hospitals are urban structures and weakly indicate dense built environments.",
+      "weight": 0.12
+    },
+    {
+      "direction": "present",
+      "feature_path": "buildings.Fire and Emergency Medical Service (EMS) Stations",
+      "rationale": "These facilities occur in developed urban areas but are not typical fire origins.",
+      "weight": 0.08
+    },
+    {
+      "direction": "present",
+      "feature_path": "buildings.Power_Plants",
+      "rationale": "Industrial and utility facilities can be plausible urban fire source contexts.",
+      "weight": 0.14
+    },
+    {
+      "direction": "present",
+      "feature_path": "buildings.Private Schools",
+      "rationale": "Schools indicate developed urban or suburban structure clusters.",
+      "weight": 0.1
+    },
+    {
+      "direction": "lower",
+      "feature_path": "elevation_meters.elevation_meters",
+      "rationale": "Urban development is somewhat more common in lower, flatter terrain.",
+      "weight": 0.18
+    }
+  ]
+}

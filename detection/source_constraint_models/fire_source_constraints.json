@@ -1,0 +1,52 @@
+{
+  "absolute_constraints": [],
+  "available_static_layers": [
+    "buildings",
+    "elevation_meters",
+    "population",
+    "roads"
+  ],
+  "constructor": {
+    "backend": "langchain",
+    "model_name": "gpt-5.4"
+  },
+  "incident_type": "fire",
+  "schema_version": "source_constraint_model.v1",
+  "semantics": {
+    "absolute_constraints": "Hard filters over possible source cells when the corresponding static layer is available.",
+    "weighted_preferences": "Soft preferences in [0,1] used to bias sampling and proposal weight."
+  },
+  "template_scope": "incident_type",
+  "weighted_preferences": [
+    {
+      "direction": "higher",
+      "feature_path": "buildings.buildings",
+      "rationale": "Many fires originate in or near built structures.",
+      "weight": 0.45
+    },
+    {
+      "direction": "higher",
+      "feature_path": "population.population",
+      "rationale": "Reported fires are more common near populated areas.",
+      "weight": 0.2
+    },
+    {
+      "direction": "higher",
+      "feature_path": "roads.roads",
+      "rationale": "Human-caused fires are more likely near general access routes.",
+      "weight": 0.15
+    },
+    {
+      "direction": "higher",
+      "feature_path": "roads.Local Roads",
+      "rationale": "Residential and local-access areas are common locations for structure fires.",
+      "weight": 0.1
+    },
+    {
+      "direction": "present",
+      "feature_path": "buildings.Power_Plants",
+      "rationale": "Industrial and utility facilities can be sources of fire incidents.",
+      "weight": 0.05
+    }
+  ]
+}

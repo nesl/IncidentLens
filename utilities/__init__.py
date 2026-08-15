@@ -1,0 +1,1 @@
+"""Shared IncidentLens configuration utilities."""

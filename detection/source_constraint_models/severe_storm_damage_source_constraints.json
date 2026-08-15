@@ -1,0 +1,64 @@
+{
+  "absolute_constraints": [],
+  "available_static_layers": [
+    "buildings",
+    "elevation_meters",
+    "population",
+    "roads"
+  ],
+  "constructor": {
+    "backend": "langchain",
+    "model_name": "gpt-5.4"
+  },
+  "incident_type": "severe storm damage",
+  "schema_version": "source_constraint_model.v1",
+  "semantics": {
+    "absolute_constraints": "Hard filters over possible source cells when the corresponding static layer is available.",
+    "weighted_preferences": "Soft preferences in [0,1] used to bias sampling and proposal weight."
+  },
+  "template_scope": "incident_type",
+  "weighted_preferences": [
+    {
+      "direction": "higher",
+      "feature_path": "population.population",
+      "rationale": "Storm damage is somewhat more likely to be reported and impact assets where people are present.",
+      "weight": 0.56
+    },
+    {
+      "direction": "higher",
+      "feature_path": "buildings.buildings",
+      "rationale": "Severe storm damage commonly affects built structures such as homes and commercial buildings.",
+      "weight": 0.72
+    },
+    {
+      "direction": "present",
+      "feature_path": "roads.roads",
+      "rationale": "Damage incidents are often associated with accessible developed areas near mapped roads.",
+      "weight": 0.34
+    },
+    {
+      "direction": "present",
+      "feature_path": "roads.Primary Roads",
+      "rationale": "Major roads can be impacted by storm damage, but they are not required as the source location.",
+      "weight": 0.22
+    },
+    {
+      "direction": "present",
+      "feature_path": "buildings.Power_Plants",
+      "rationale": "Severe storms can damage utility infrastructure and produce notable incidents near power facilities.",
+      "weight": 0.18
+    },
+    {
+      "direction": "present",
+      "feature_path": "buildings.Hospitals",
+      "rationale": "Critical facilities may be notable storm-damage locations, though they are relatively uncommon overall.",
+      "weight": 0.12
+    },
+    {
+      "direction": "higher",
+      "feature_path": "elevation_meters.elevation_meters",
+      "rationale": "Slight preference for elevated or exposed terrain where wind impacts can be more pronounced.",
+      "weight": 0.11
+    }
+  ]
+}

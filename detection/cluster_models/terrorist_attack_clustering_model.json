@@ -1,0 +1,46 @@
+{
+  "constructor": {
+    "backend": "heuristic",
+    "rationale": "Generic incident clustering uses balanced space/time/effect compatibility."
+  },
+  "dbscan": {
+    "eps": 1.0,
+    "min_samples": 3
+  },
+  "distance_function": {
+    "effect_overlap": "jaccard",
+    "evidence_overlap": "supporting_report_jaccard",
+    "name": "weighted_incident_distance",
+    "network_distance_status": "euclidean_proxy_until_network_adapter_is_available",
+    "spatial_eps_km": 5.0,
+    "spatial_scale_km": 4.0,
+    "time_scale_hours": 4.0,
+    "weights": {
+      "effects": 0.2,
+      "evidence": 0.05,
+      "space": 0.5,
+      "time": 0.25
+    }
+  },
+  "incident_type": "terrorist attack",
+  "large_set_threshold": 25,
+  "pairwise_merging": {
+    "compatibility_threshold": 1.0,
+    "min_cluster_mass": 0.015
+  },
+  "schema_version": "incident_clustering_model.v1",
+  "stability": {
+    "active_mass_threshold": 0.18,
+    "active_min_recent_support": 2,
+    "active_min_updates": 3,
+    "decay_ratio": 0.55,
+    "hypothesized_mass_threshold": 0.063,
+    "max_unmatched_updates_before_ended": 3,
+    "reject_mass_threshold": 0.005
+  },
+  "summary": {
+    "affectedness_radius_km": 2.5,
+    "max_affectedness_cells": 60
+  },
+  "template_scope": "incident_type"
+}

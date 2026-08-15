@@ -1,0 +1,40 @@
+{
+  "absolute_constraints": [],
+  "available_static_layers": [
+    "buildings",
+    "elevation_meters",
+    "population",
+    "roads"
+  ],
+  "constructor": {
+    "backend": "langchain",
+    "model_name": "gpt-5.4"
+  },
+  "incident_type": "generic incident",
+  "schema_version": "source_constraint_model.v1",
+  "semantics": {
+    "absolute_constraints": "Hard filters over possible source cells when the corresponding static layer is available.",
+    "weighted_preferences": "Soft preferences in [0,1] used to bias sampling and proposal weight."
+  },
+  "template_scope": "incident_type",
+  "weighted_preferences": [
+    {
+      "direction": "higher",
+      "feature_path": "population.population",
+      "rationale": "Generic incidents are somewhat more likely where people are present.",
+      "weight": 0.2
+    },
+    {
+      "direction": "present",
+      "feature_path": "roads.roads",
+      "rationale": "Many generic incidents are somewhat more likely near accessible transportation corridors.",
+      "weight": 0.15
+    },
+    {
+      "direction": "present",
+      "feature_path": "buildings.buildings",
+      "rationale": "Built environments modestly increase the chance of many generic incident sources.",
+      "weight": 0.15
+    }
+  ]
+}

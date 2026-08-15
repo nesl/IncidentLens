@@ -1,0 +1,70 @@
+{
+  "absolute_constraints": [],
+  "available_static_layers": [
+    "buildings",
+    "elevation_meters",
+    "population",
+    "roads"
+  ],
+  "constructor": {
+    "backend": "langchain",
+    "model_name": "gpt-5.4"
+  },
+  "incident_type": "wildfire",
+  "schema_version": "source_constraint_model.v1",
+  "semantics": {
+    "absolute_constraints": "Hard filters over possible source cells when the corresponding static layer is available.",
+    "weighted_preferences": "Soft preferences in [0,1] used to bias sampling and proposal weight."
+  },
+  "template_scope": "incident_type",
+  "weighted_preferences": [
+    {
+      "direction": "lower",
+      "feature_path": "buildings.buildings",
+      "rationale": "Wildfire ignition is more likely in undeveloped or vegetated cells than in dense general building footprints.",
+      "weight": 0.38
+    },
+    {
+      "direction": "lower",
+      "feature_path": "population.population",
+      "rationale": "Source cells are less likely in densely populated urban areas than in sparsely populated wildland areas.",
+      "weight": 0.22
+    },
+    {
+      "direction": "higher",
+      "feature_path": "elevation_meters.elevation_meters",
+      "rationale": "Many wildfire-prone landscapes occur in higher-elevation terrain, though not exclusively.",
+      "weight": 0.16
+    },
+    {
+      "direction": "lower",
+      "feature_path": "roads.roads",
+      "rationale": "A wildfire source does not need to originate on a mapped road cell.",
+      "weight": 0.08
+    },
+    {
+      "direction": "present",
+      "feature_path": "roads.Local Roads",
+      "rationale": "Human-caused ignitions can occur near local access routes and secondary access points.",
+      "weight": 0.08
+    },
+    {
+      "direction": "present",
+      "feature_path": "roads.Primary Roads",
+      "rationale": "Road corridors can contribute ignition opportunities, but they are not required.",
+      "weight": 0.05
+    },
+    {
+      "direction": "present",
+      "feature_path": "buildings.Power_Plants",
+      "rationale": "Electrical infrastructure can occasionally be associated with wildfire ignition.",
+      "weight": 0.01
+    },
+    {
+      "direction": "present",
+      "feature_path": "buildings.cellular",
+      "rationale": "Utility-served developed edges may modestly increase human-related ignition potential.",
+      "weight": 0.02
+    }
+  ]
+}

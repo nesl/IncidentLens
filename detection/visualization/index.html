@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Live LA Grid</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+  <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+  <style>
+    html, body, #map {
+      height: 100%;
+      margin: 0;
+    }
+
+    .leaflet-tooltip {
+      max-width: 1000px;
+      white-space: normal;
+      word-wrap: break-word;
+    }
+
+    .overlay-controls {
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      z-index: 1000;
+      display: flex;
+      gap: 8px;
+      background: rgba(20, 20, 20, 0.78);
+      padding: 8px;
+      border-radius: 8px;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    .overlay-controls button {
+      border: 1px solid rgba(255, 255, 255, 0.35);
+      background: rgba(255, 255, 255, 0.08);
+      color: white;
+      border-radius: 6px;
+      padding: 7px 10px;
+      cursor: pointer;
+      font-size: 13px;
+    }
+
+    .overlay-controls button.active {
+      background: rgba(255, 255, 255, 0.28);
+      border-color: rgba(255, 255, 255, 0.85);
+    }
+  </style>
+</head>
+<body>
+<div id="map"></div>
+<div class="overlay-controls">
+  <button id="clustersBtn" type="button">Show candidate clusters</button>
+  <button id="incidentCoverageBtn" type="button">Show incident coverage</button>
+  <button id="predictionCoverageBtn" type="button">Show prediction coverage</button>
+  <button id="highLevelBtn" type="button">Show high-level predictions</button>
+  <button id="compositionsBtn" type="button">Show incident composites</button>
+</div>
+
+<script>
+const map = L.map('map').setView([34.05, -118.25], 11);
+
+L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+  attribution: '&copy; OpenStreetMap contributors &copy; CARTO'
+}).addTo(map);
+
+map.createPane('incidentCoverage');
+map.getPane('incidentCoverage').style.zIndex = 650;
+map.createPane('gridCells');
+map.getPane('gridCells').style.zIndex = 450;
+
+let latMin, lonMin;
+let rectangles = {};
+let polygons = {};
+let activeOverlay = null;
+
+const OVERLAY_LAYERS = {
+  clusters: 'candidate_incidents',
+  incidentCoverage: 'incident_prediction_polygon_coverage',
+  predictionCoverage: 'incident_prediction_coverage',
+  highLevel: 'incident_predictions_high_level',
+  compositions: 'incident_compositions'
+};
+
+fetch('/config')
+  .then(res => res.json())
+  .then(cfg => {
+    latMin = cfg.lat_min;
+    lonMin = cfg.lon_min;
+  });
+
+function cellToBounds(i, j, latDeg, lonDeg) {
+  let lat1 = latMin + i * latDeg;
+  let lon1 = lonMin + j * lonDeg;
+  let lat2 = lat1 + latDeg;
+  let lon2 = lon1 + lonDeg;
+  return [[lat1, lon1], [lat2, lon2]];
+}
+
+function rectangleKey(cell) {
+  const layer = cell.layer || 'default';
+  return `${layer}:${cell.i},${cell.j}`;
+}
+
+function removeRectangle(key) {
+  if (!rectangles[key]) return;
+  map.removeLayer(rectangles[key]);
+  delete rectangles[key];
+}
+
+function polygonKey(item) {
+  const layer = item.layer || 'default';
+  const id = item.id || `${Math.random()}`;
+  return `${layer}:polygon:${id}`;
+}
+
+function removePolygon(key) {
+  if (!polygons[key]) return;
+  map.removeLayer(polygons[key]);
+  delete polygons[key];
+}
+
+function updateTooltip(rect, text) {
+  if (text) {
+    if (rect.getTooltip()) {
+      rect.setTooltipContent(text);
+    } else {
+      rect.bindTooltip(text, { sticky: true, direction: 'top' });
+    }
+  } else if (rect.getTooltip()) {
+    rect.unbindTooltip();
+  }
+}
+
+function renderPolygon(item, seenPolygonKeys) {
+  const coords = item.coordinates;
+  if (!Array.isArray(coords) || coords.length < 3) return;
+  const key = polygonKey(item);
+  seenPolygonKeys.add(key);
+
+  const value = Number(item.v === undefined ? 30 : item.v);
+  const defaultFillOpacity = Math.max(0, Math.min(0.45, value / 100.0));
+  const fillOpacity = Number(item.fillOpacity === undefined ? defaultFillOpacity : item.fillOpacity);
+  const strokeOpacity = Number(item.strokeOpacity === undefined ? 0.85 : item.strokeOpacity);
+  const weight = Number(item.weight === undefined ? 2 : item.weight);
+  const color = item.c || '#00E5FF';
+
+  if (polygons[key]) {
+    polygons[key].setLatLngs(coords);
+    polygons[key].setStyle({
+      color: color,
+      fillColor: color,
+      fillOpacity: fillOpacity,
+      opacity: strokeOpacity,
+      weight: weight
+    });
+    updateTooltip(polygons[key], item.t || '');
+  } else {
+    const poly = L.polygon(coords, {
+      pane: 'incidentCoverage',
+      color: color,
+      fillColor: color,
+      fillOpacity: fillOpacity,
+      opacity: strokeOpacity,
+      weight: weight
+    }).addTo(map);
+    updateTooltip(poly, item.t || '');
+    polygons[key] = poly;
+  }
+}
+
+function renderCells(cells) {
+  if (!Array.isArray(cells)) return;
+  if (latMin === undefined || lonMin === undefined) return;
+
+  const seenKeys = new Set();
+  const seenPolygonKeys = new Set();
+
+  cells.forEach(cell => {
+    if (cell.clear === true) {
+      Object.keys(rectangles).forEach(removeRectangle);
+      Object.keys(polygons).forEach(removePolygon);
+      return;
+    }
+
+    if (cell.kind === 'polygon') {
+      renderPolygon(cell, seenPolygonKeys);
+      return;
+    }
+
+    let { i, j, v, t, c, lad, lod } = cell;
+    if (i === undefined || j === undefined || lad === undefined || lod === undefined) {
+      return;
+    }
+
+    const key = rectangleKey(cell);
+
+    // Zero-intensity records are tombstones. Remove the Leaflet rectangle
+    // entirely; otherwise its stroke/outline can remain visible even when the
+    // fill opacity is zero.
+    if (cell.remove === true || Number(v) <= 0) {
+      removeRectangle(key);
+      return;
+    }
+
+    seenKeys.add(key);
+    const bounds = cellToBounds(i, j, lad, lod);
+    const opacity = Math.max(0, Math.min(1, Number(v) / 100.0));
+    const color = c || 'red';
+
+    if (rectangles[key]) {
+      rectangles[key].setBounds(bounds);
+      rectangles[key].setStyle({
+        fillOpacity: opacity,
+        opacity: 1,
+        color: color,
+        fillColor: color
+      });
+      updateTooltip(rectangles[key], t || '');
+      rectangles[key].bringToFront();
+    } else {
+      let rect = L.rectangle(bounds, {
+        pane: 'gridCells',
+        color: color,
+        fillColor: color,
+        fillOpacity: opacity,
+        opacity: 1,
+        weight: 1
+      }).addTo(map);
+
+      updateTooltip(rect, t || '');
+      rectangles[key] = rect;
+      rect.bringToFront();
+    }
+  });
+
+  // The server sends a full visible-layer snapshot. Anything absent from the
+  // newest snapshot has been hidden, cleared, pruned, or replaced.
+  Object.keys(rectangles).forEach(key => {
+    if (!seenKeys.has(key)) {
+      removeRectangle(key);
+    }
+  });
+  Object.keys(polygons).forEach(key => {
+    if (!seenPolygonKeys.has(key)) {
+      removePolygon(key);
+    }
+  });
+}
+
+async function setLayerVisibility(layerName, visible) {
+  try {
+    await fetch('/grid/layer_visibility', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ layer_name: layerName, visible: visible })
+    });
+  } catch (err) {
+    console.warn(`Could not set visibility for ${layerName}:`, err);
+  }
+}
+
+function updateButtons() {
+  document.getElementById('clustersBtn').classList.toggle('active', activeOverlay === 'clusters');
+  document.getElementById('incidentCoverageBtn').classList.toggle('active', activeOverlay === 'incidentCoverage');
+  document.getElementById('predictionCoverageBtn').classList.toggle('active', activeOverlay === 'predictionCoverage');
+  document.getElementById('highLevelBtn').classList.toggle('active', activeOverlay === 'highLevel');
+  document.getElementById('compositionsBtn').classList.toggle('active', activeOverlay === 'compositions');
+}
+
+async function activateOverlay(mode) {
+  activeOverlay = activeOverlay === mode ? null : mode;
+  await setLayerVisibility(OVERLAY_LAYERS.clusters, activeOverlay === 'clusters');
+  await setLayerVisibility(OVERLAY_LAYERS.incidentCoverage, activeOverlay === 'incidentCoverage');
+  await setLayerVisibility(OVERLAY_LAYERS.predictionCoverage, activeOverlay === 'predictionCoverage');
+  await setLayerVisibility(OVERLAY_LAYERS.highLevel, activeOverlay === 'highLevel');
+  await setLayerVisibility(OVERLAY_LAYERS.compositions, activeOverlay === 'compositions');
+  updateButtons();
+}
+
+document.getElementById('clustersBtn').addEventListener('click', () => activateOverlay('clusters'));
+document.getElementById('incidentCoverageBtn').addEventListener('click', () => activateOverlay('incidentCoverage'));
+document.getElementById('predictionCoverageBtn').addEventListener('click', () => activateOverlay('predictionCoverage'));
+document.getElementById('highLevelBtn').addEventListener('click', () => activateOverlay('highLevel'));
+document.getElementById('compositionsBtn').addEventListener('click', () => activateOverlay('compositions'));
+updateButtons();
+
+const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+const ws = new WebSocket(`${wsProtocol}//${window.location.host}/ws`);
+ws.onmessage = function(event) {
+  renderCells(JSON.parse(event.data));
+};
+</script>
+</body>
+</html>

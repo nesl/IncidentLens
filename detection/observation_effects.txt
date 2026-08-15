@@ -1,0 +1,9 @@
+high_pedestrian_density
+high_vehicle_density
+possible_smoke_or_haze
+stopped_or_slow_traffic
+visible_flames_or_fire
+standing_or_flowing_water
+emergency_vehicle_presence
+road_blockage_or_barricade
+visible_damage_or_debris

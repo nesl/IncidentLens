@@ -1,0 +1,45 @@
+{
+  "source_constraints": "generic_incident_source_constraints.json",
+  "baselines": [
+    {
+      "name": "hotspot_scan",
+      "enabled": true,
+      "params": {
+        "grid_cell_km": 2.0,
+        "scan_radius_km": 4.0,
+        "window_hours": 6.0,
+        "min_total_score": 1.0,
+        "min_observations": 2,
+        "token_min_score": 0.08
+      }
+    },
+    {
+      "name": "satscan_background",
+      "enabled": true,
+      "params": {
+        "grid_cell_km": 2.0,
+        "scan_radius_km": 4.0,
+        "window_hours": 6.0,
+        "min_llr": 2.0,
+        "min_observed_score": 1.0,
+        "min_observations": 2,
+        "token_min_score": 0.08
+      }
+    },
+    {
+      "name": "hawkes_event_detector",
+      "enabled": true,
+      "params": {
+        "scan_radius_km": 4.0,
+        "window_hours": 6.0,
+        "temporal_decay_hours": 3.0,
+        "spatial_decay_km": 2.0,
+        "excitation_alpha": 0.7,
+        "min_llr": 2.0,
+        "min_residual_score": 0.75,
+        "min_observations": 2,
+        "token_min_score": 0.08
+      }
+    }
+  ]
+}

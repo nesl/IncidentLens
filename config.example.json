@@ -1,0 +1,12 @@
+{
+  "openai": {"api": "${OPENAI_API_KEY}"},
+  "llm_host": {"uri": "http://localhost:8001/v1"},
+  "neo4j_config": {"uri": "bolt://localhost:7687", "username": "neo4j", "password": "${NEO4J_PASSWORD}"},
+  "langsmith": {"api": "${LANGSMITH_API_KEY}"}
+  ,"paths": {
+    "runtime_root": "${INCIDENTLENS_RUNTIME_ROOT}",
+    "results_root": "${INCIDENTLENS_RESULTS_ROOT}",
+    "observation_cache_root": "${INCIDENTLENS_OBSERVATION_CACHE_ROOT}",
+    "real_observation_cache_root": "${INCIDENTLENS_REAL_OBSERVATION_CACHE_ROOT}"
+  }
+}

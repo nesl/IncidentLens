@@ -1,0 +1,64 @@
+{
+  "absolute_constraints": [],
+  "available_static_layers": [
+    "buildings",
+    "elevation_meters",
+    "population",
+    "roads"
+  ],
+  "constructor": {
+    "backend": "langchain",
+    "model_name": "gpt-5.4"
+  },
+  "incident_type": "civil protest",
+  "schema_version": "source_constraint_model.v1",
+  "semantics": {
+    "absolute_constraints": "Hard filters over possible source cells when the corresponding static layer is available.",
+    "weighted_preferences": "Soft preferences in [0,1] used to bias sampling and proposal weight."
+  },
+  "template_scope": "incident_type",
+  "weighted_preferences": [
+    {
+      "direction": "higher",
+      "feature_path": "roads.roads",
+      "rationale": "Protests often occur on streets or near intersections.",
+      "weight": 0.3
+    },
+    {
+      "direction": "higher",
+      "feature_path": "buildings.buildings",
+      "rationale": "Built-up civic and commercial areas are common protest locations.",
+      "weight": 0.22
+    },
+    {
+      "direction": "higher",
+      "feature_path": "population.population",
+      "rationale": "Crowd events are more plausible in populated cells.",
+      "weight": 0.28
+    },
+    {
+      "direction": "present",
+      "feature_path": "roads.Primary Roads",
+      "rationale": "Major roads are common gathering and disruption corridors.",
+      "weight": 0.12
+    },
+    {
+      "direction": "present",
+      "feature_path": "roads.Local Roads",
+      "rationale": "Neighborhood and downtown protests often occur along local streets.",
+      "weight": 0.08
+    },
+    {
+      "direction": "present",
+      "feature_path": "buildings.Local_Law_Enforcement",
+      "rationale": "Some protests occur near police or security-related facilities.",
+      "weight": 0.08
+    },
+    {
+      "direction": "absent",
+      "feature_path": "buildings.Hospitals",
+      "rationale": "Hospitals are less typical focal points for general civil protests.",
+      "weight": 0.04
+    }
+  ]
+}

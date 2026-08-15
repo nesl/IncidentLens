@@ -1,0 +1,64 @@
+{
+  "absolute_constraints": [],
+  "available_static_layers": [
+    "buildings",
+    "elevation_meters",
+    "population",
+    "roads"
+  ],
+  "constructor": {
+    "backend": "langchain",
+    "model_name": "gpt-5.4"
+  },
+  "incident_type": "flood",
+  "schema_version": "source_constraint_model.v1",
+  "semantics": {
+    "absolute_constraints": "Hard filters over possible source cells when the corresponding static layer is available.",
+    "weighted_preferences": "Soft preferences in [0,1] used to bias sampling and proposal weight."
+  },
+  "template_scope": "incident_type",
+  "weighted_preferences": [
+    {
+      "direction": "lower",
+      "feature_path": "elevation_meters.elevation_meters",
+      "rationale": "Flooding is generally more plausible in lower-elevation cells.",
+      "weight": 0.5
+    },
+    {
+      "direction": "higher",
+      "feature_path": "roads.roads",
+      "rationale": "Flood impacts and reports commonly occur along road corridors.",
+      "weight": 0.18
+    },
+    {
+      "direction": "higher",
+      "feature_path": "population.population",
+      "rationale": "Flood incidents are more likely to be observed and reported where more people are present.",
+      "weight": 0.12
+    },
+    {
+      "direction": "higher",
+      "feature_path": "buildings.buildings",
+      "rationale": "Flooding is more often identified in developed areas with mapped structures.",
+      "weight": 0.1
+    },
+    {
+      "direction": "present",
+      "feature_path": "buildings.Hospitals",
+      "rationale": "Critical facilities can be notable flood-affected locations.",
+      "weight": 0.03
+    },
+    {
+      "direction": "present",
+      "feature_path": "buildings.Fire and Emergency Medical Service (EMS) Stations",
+      "rationale": "Emergency service facilities are important flood-relevant sites.",
+      "weight": 0.02
+    },
+    {
+      "direction": "present",
+      "feature_path": "buildings.Integrated Compliance Information System (ICIS) Wastewater Treatment Plants",
+      "rationale": "Wastewater facilities are flood-sensitive infrastructure often associated with flooding impacts.",
+      "weight": 0.05
+    }
+  ]
+}

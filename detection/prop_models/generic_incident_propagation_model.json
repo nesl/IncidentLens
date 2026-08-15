@@ -1,0 +1,81 @@
+{
+  "constructor": {
+    "allowed_model_names": [
+      "field_anisotropic_kernel",
+      "field_radial_decay",
+      "local_static_presence",
+      "network_pedestrian_diffusion",
+      "network_road_diffusion"
+    ],
+    "backend": "langchain",
+    "model_name": "gpt-5.4"
+  },
+  "created_at": "2026-06-01T22:28:58Z",
+  "effect_models": [
+    {
+      "confidence_level": "high",
+      "confidence_score": 1.0,
+      "effect": "possible_smoke_or_haze",
+      "model_family": "field",
+      "model_name": "field_anisotropic_kernel",
+      "output_semantics": "C_possible_smoke_or_haze(g,t|h_j) in [0,1]",
+      "parameters": {
+        "anisotropy_ratio": 3.0,
+        "decay_length_km": 12.0,
+        "direction_degrees": null,
+        "initial_radius_km": 1.0,
+        "peak_intensity": 0.95,
+        "spread_speed_kmph": 18.0,
+        "time_decay_hours": 8.0
+      },
+      "rationale": "Smoke and haze commonly form a directional atmospheric field shaped by wind and terrain, so an anisotropic field model is a reusable default.",
+      "runtime_bindings": [
+        "source_latitude",
+        "source_longitude",
+        "start_time"
+      ]
+    },
+    {
+      "confidence_level": "high",
+      "confidence_score": 1.0,
+      "effect": "visible_flames_or_fire",
+      "model_family": "field",
+      "model_name": "field_anisotropic_kernel",
+      "output_semantics": "C_visible_flames_or_fire(g,t|h_j) in [0,1]",
+      "parameters": {
+        "anisotropy_ratio": 2.0,
+        "decay_length_km": 4.0,
+        "direction_degrees": null,
+        "initial_radius_km": 0.5,
+        "peak_intensity": 0.98,
+        "spread_speed_kmph": 6.0,
+        "time_decay_hours": 4.0
+      },
+      "rationale": "Visible fire can expand outward with terrain and wind influence, making a directional field model suitable as a generic reusable template.",
+      "runtime_bindings": [
+        "source_latitude",
+        "source_longitude",
+        "start_time"
+      ]
+    }
+  ],
+  "incident_type": "generic incident",
+  "max_effect_models": 3,
+  "model_scope": "incident_type_template",
+  "reusable_across_hypotheses": true,
+  "runtime_binding_policy": {
+    "description": "This file is reusable for the incident type. Bind source_latitude, source_longitude, and start_time from each concrete source hypothesis when instantiating the model.",
+    "required_bindings": [
+      "source_latitude",
+      "source_longitude",
+      "start_time"
+    ]
+  },
+  "runtime_bindings": [
+    "source_latitude",
+    "source_longitude",
+    "start_time"
+  ],
+  "schema_version": "incident_propagation_template.v1",
+  "template_scope": "incident_type"
+}

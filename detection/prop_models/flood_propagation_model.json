@@ -1,0 +1,104 @@
+{
+  "constructor": {
+    "allowed_model_names": [
+      "field_anisotropic_kernel",
+      "field_radial_decay",
+      "local_static_presence",
+      "network_pedestrian_diffusion",
+      "network_road_diffusion"
+    ],
+    "backend": "langchain",
+    "model_name": "gpt-5.4"
+  },
+  "created_at": "2026-05-31T23:57:22Z",
+  "effect_models": [
+    {
+      "confidence_level": "high",
+      "confidence_score": 1.0,
+      "effect": "standing_or_flowing_water",
+      "model_family": "field",
+      "model_name": "field_anisotropic_kernel",
+      "output_semantics": "C_standing_or_flowing_water(g,t|h_j) in [0,1]",
+      "parameters": {
+        "anisotropy_ratio": 2.5,
+        "decay_length_km": 1.2,
+        "direction_degrees": null,
+        "initial_radius_km": 0.2,
+        "peak_intensity": 0.95,
+        "spread_speed_kmph": 3.0,
+        "time_decay_hours": 12.0
+      },
+      "rationale": "Flood impacts commonly propagate as directional water flow shaped by terrain, drainage, and street grade.",
+      "runtime_bindings": [
+        "source_latitude",
+        "source_longitude",
+        "start_time"
+      ]
+    },
+    {
+      "confidence_level": "high",
+      "confidence_score": 1.0,
+      "effect": "road_blockage_or_barricade",
+      "model_family": "network",
+      "model_name": "network_road_diffusion",
+      "output_semantics": "C_road_blockage_or_barricade(g,t|h_j) in [0,1]",
+      "parameters": {
+        "diffusion_speed_kmph": 8.0,
+        "directionality": "bidirectional",
+        "hop_decay": 0.75,
+        "max_hops": 5,
+        "network_type": "road",
+        "peak_intensity": 0.85,
+        "time_decay_hours": 8.0
+      },
+      "rationale": "Flooding frequently causes closures and access restrictions that spread over connected road segments and detour routes.",
+      "runtime_bindings": [
+        "source_latitude",
+        "source_longitude",
+        "start_time"
+      ]
+    },
+    {
+      "confidence_level": "high",
+      "confidence_score": 1.0,
+      "effect": "stopped_or_slow_traffic",
+      "model_family": "network",
+      "model_name": "network_road_diffusion",
+      "output_semantics": "C_stopped_or_slow_traffic(g,t|h_j) in [0,1]",
+      "parameters": {
+        "diffusion_speed_kmph": 12.0,
+        "directionality": "upstream",
+        "hop_decay": 0.8,
+        "max_hops": 7,
+        "network_type": "road",
+        "peak_intensity": 0.9,
+        "time_decay_hours": 6.0
+      },
+      "rationale": "Flood-related congestion typically propagates upstream through the road network from blocked or inundated segments.",
+      "runtime_bindings": [
+        "source_latitude",
+        "source_longitude",
+        "start_time"
+      ]
+    }
+  ],
+  "incident_type": "flood",
+  "max_effect_models": 3,
+  "model_scope": "incident_type_template",
+  "reusable_across_hypotheses": true,
+  "runtime_binding_policy": {
+    "description": "This file is reusable for the incident type. Bind source_latitude, source_longitude, and start_time from each concrete source hypothesis when instantiating the model.",
+    "required_bindings": [
+      "source_latitude",
+      "source_longitude",
+      "start_time"
+    ]
+  },
+  "runtime_bindings": [
+    "source_latitude",
+    "source_longitude",
+    "start_time"
+  ],
+  "schema_version": "incident_propagation_template.v1",
+  "template_scope": "incident_type"
+}

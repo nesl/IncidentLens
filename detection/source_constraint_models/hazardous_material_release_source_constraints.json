@@ -1,0 +1,88 @@
+{
+  "absolute_constraints": [],
+  "available_static_layers": [
+    "buildings",
+    "elevation_meters",
+    "population",
+    "roads"
+  ],
+  "constructor": {
+    "backend": "langchain",
+    "model_name": "gpt-5.4"
+  },
+  "incident_type": "hazardous material release",
+  "schema_version": "source_constraint_model.v1",
+  "semantics": {
+    "absolute_constraints": "Hard filters over possible source cells when the corresponding static layer is available.",
+    "weighted_preferences": "Soft preferences in [0,1] used to bias sampling and proposal weight."
+  },
+  "template_scope": "incident_type",
+  "weighted_preferences": [
+    {
+      "direction": "present",
+      "feature_path": "buildings.Power_Plants",
+      "rationale": "Power plants can store and handle hazardous substances.",
+      "weight": 0.88
+    },
+    {
+      "direction": "present",
+      "feature_path": "buildings.COFC",
+      "rationale": "Commercial or industrial facilities are plausible release origins.",
+      "weight": 0.82
+    },
+    {
+      "direction": "present",
+      "feature_path": "buildings.National Inventory of Dams",
+      "rationale": "Dam-related infrastructure may involve hazardous materials though less commonly.",
+      "weight": 0.58
+    },
+    {
+      "direction": "present",
+      "feature_path": "buildings.Principal Ports",
+      "rationale": "Ports often handle hazardous cargo and fuels.",
+      "weight": 0.78
+    },
+    {
+      "direction": "present",
+      "feature_path": "buildings.Aviation Facilities",
+      "rationale": "Airfields may store fuel and other hazardous materials.",
+      "weight": 0.67
+    },
+    {
+      "direction": "present",
+      "feature_path": "roads.Primary Roads",
+      "rationale": "Hazardous material releases can originate from transport incidents on major roads.",
+      "weight": 0.64
+    },
+    {
+      "direction": "present",
+      "feature_path": "roads.roads",
+      "rationale": "General road presence modestly increases likelihood of transport-related release.",
+      "weight": 0.52
+    },
+    {
+      "direction": "higher",
+      "feature_path": "population.population",
+      "rationale": "Reported hazardous releases are somewhat more likely near populated and developed areas.",
+      "weight": 0.34
+    },
+    {
+      "direction": "absent",
+      "feature_path": "buildings.Hospitals",
+      "rationale": "Hospitals are more often receptors than primary hazardous release sources.",
+      "weight": 0.22
+    },
+    {
+      "direction": "absent",
+      "feature_path": "buildings.Private Schools",
+      "rationale": "Schools are unlikely to be primary hazardous material release sources.",
+      "weight": 0.28
+    },
+    {
+      "direction": "absent",
+      "feature_path": "buildings.Fire and Emergency Medical Service (EMS) Stations",
+      "rationale": "Emergency service sites are more likely responders than release origins.",
+      "weight": 0.18
+    }
+  ]
+}

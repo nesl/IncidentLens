@@ -1,0 +1,94 @@
+{
+  "absolute_constraints": [],
+  "available_static_layers": [
+    "buildings",
+    "elevation_meters",
+    "population",
+    "roads"
+  ],
+  "constructor": {
+    "backend": "langchain",
+    "model_name": "gpt-5.4"
+  },
+  "incident_type": "terrorist attack",
+  "schema_version": "source_constraint_model.v1",
+  "semantics": {
+    "absolute_constraints": "Hard filters over possible source cells when the corresponding static layer is available.",
+    "weighted_preferences": "Soft preferences in [0,1] used to bias sampling and proposal weight."
+  },
+  "template_scope": "incident_type",
+  "weighted_preferences": [
+    {
+      "direction": "higher",
+      "feature_path": "population.population",
+      "rationale": "Attacks are more likely to originate in densely populated areas with more potential targets and activity.",
+      "weight": 0.92
+    },
+    {
+      "direction": "higher",
+      "feature_path": "buildings.buildings",
+      "rationale": "Built-up urban cells are more plausible source locations than undeveloped areas.",
+      "weight": 0.88
+    },
+    {
+      "direction": "present",
+      "feature_path": "roads.roads",
+      "rationale": "General road access supports movement, staging, and access to potential targets.",
+      "weight": 0.82
+    },
+    {
+      "direction": "present",
+      "feature_path": "roads.Primary Roads",
+      "rationale": "Major roads improve accessibility and are often near dense activity centers.",
+      "weight": 0.68
+    },
+    {
+      "direction": "present",
+      "feature_path": "roads.Local Roads",
+      "rationale": "Local street access is common in plausible urban source areas.",
+      "weight": 0.58
+    },
+    {
+      "direction": "present",
+      "feature_path": "buildings.Local_Law_Enforcement",
+      "rationale": "Government and security-related facilities can be associated with plausible target-rich urban environments.",
+      "weight": 0.44
+    },
+    {
+      "direction": "present",
+      "feature_path": "buildings.Fire and Emergency Medical Service (EMS) Stations",
+      "rationale": "Emergency service facilities are typically located in developed populated areas.",
+      "weight": 0.28
+    },
+    {
+      "direction": "present",
+      "feature_path": "buildings.Hospitals",
+      "rationale": "Hospitals indicate dense civic infrastructure and populated surroundings.",
+      "weight": 0.34
+    },
+    {
+      "direction": "present",
+      "feature_path": "buildings.Principal Ports",
+      "rationale": "Major transport hubs can be plausible urban target environments.",
+      "weight": 0.26
+    },
+    {
+      "direction": "present",
+      "feature_path": "buildings.Aviation Facilities",
+      "rationale": "Aviation-related facilities are high-profile infrastructure and can indicate plausible target zones.",
+      "weight": 0.24
+    },
+    {
+      "direction": "present",
+      "feature_path": "buildings.Power_Plants",
+      "rationale": "Critical infrastructure can be associated with plausible attack source or target contexts.",
+      "weight": 0.22
+    },
+    {
+      "direction": "lower",
+      "feature_path": "elevation_meters.elevation_meters",
+      "rationale": "Lower elevation areas often correspond to denser settlement and infrastructure than remote high terrain.",
+      "weight": 0.21
+    }
+  ]
+}

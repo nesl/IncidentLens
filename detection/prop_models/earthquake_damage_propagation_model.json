@@ -1,0 +1,56 @@
+{
+  "constructor": {
+    "allowed_model_names": [
+      "field_anisotropic_kernel",
+      "field_radial_decay",
+      "local_static_presence",
+      "network_pedestrian_diffusion",
+      "network_road_diffusion"
+    ],
+    "backend": "langchain",
+    "model_name": "gpt-5.4"
+  },
+  "created_at": "2026-05-31T21:10:53Z",
+  "effect_models": [
+    {
+      "confidence_level": "high",
+      "confidence_score": 1.0,
+      "effect": "visible_damage_or_debris",
+      "model_family": "field",
+      "model_name": "field_radial_decay",
+      "output_semantics": "C_visible_damage_or_debris(g,t|h_j) in [0,1]",
+      "parameters": {
+        "decay_length_km": 1.2,
+        "initial_radius_km": 0.3,
+        "peak_intensity": 0.95,
+        "spread_speed_kmph": 0.0,
+        "time_decay_hours": 72.0
+      },
+      "rationale": "Earthquake damage is typically concentrated near the impacted source area and remains visible for days, making a compact isotropic damage field a reusable default.",
+      "runtime_bindings": [
+        "source_latitude",
+        "source_longitude",
+        "start_time"
+      ]
+    }
+  ],
+  "incident_type": "earthquake damage",
+  "max_effect_models": 3,
+  "model_scope": "incident_type_template",
+  "reusable_across_hypotheses": true,
+  "runtime_binding_policy": {
+    "description": "This file is reusable for the incident type. Bind source_latitude, source_longitude, and start_time from each concrete source hypothesis when instantiating the model.",
+    "required_bindings": [
+      "source_latitude",
+      "source_longitude",
+      "start_time"
+    ]
+  },
+  "runtime_bindings": [
+    "source_latitude",
+    "source_longitude",
+    "start_time"
+  ],
+  "schema_version": "incident_propagation_template.v1",
+  "template_scope": "incident_type"
+}

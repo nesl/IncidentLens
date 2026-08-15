@@ -1,0 +1,102 @@
+{
+  "constructor": {
+    "allowed_model_names": [
+      "field_anisotropic_kernel",
+      "field_radial_decay",
+      "local_static_presence",
+      "network_pedestrian_diffusion",
+      "network_road_diffusion"
+    ],
+    "backend": "langchain",
+    "model_name": "gpt-5.4"
+  },
+  "created_at": "2026-06-01T17:24:01Z",
+  "effect_models": [
+    {
+      "confidence_level": "high",
+      "confidence_score": 1.0,
+      "effect": "visible_flames_or_fire",
+      "model_family": "field",
+      "model_name": "field_radial_decay",
+      "output_semantics": "C_visible_flames_or_fire(g,t|h_j) in [0,1]",
+      "parameters": {
+        "decay_length_km": 0.8,
+        "initial_radius_km": 0.1,
+        "peak_intensity": 0.9,
+        "spread_speed_kmph": 0.3,
+        "time_decay_hours": 4.0
+      },
+      "rationale": "Fire presence is a core local physical effect of this incident type and is well represented as a compact radial field around the source.",
+      "runtime_bindings": [
+        "source_latitude",
+        "source_longitude",
+        "start_time"
+      ]
+    },
+    {
+      "confidence_level": "high",
+      "confidence_score": 1.0,
+      "effect": "possible_smoke_or_haze",
+      "model_family": "field",
+      "model_name": "field_anisotropic_kernel",
+      "output_semantics": "C_possible_smoke_or_haze(g,t|h_j) in [0,1]",
+      "parameters": {
+        "anisotropy_ratio": 2.5,
+        "decay_length_km": 2.5,
+        "direction_degrees": null,
+        "initial_radius_km": 0.2,
+        "peak_intensity": 0.75,
+        "spread_speed_kmph": 8.0,
+        "time_decay_hours": 6.0
+      },
+      "rationale": "Smoke and haze commonly disperse from fires with directional spread influenced by wind, making an anisotropic field a reusable default.",
+      "runtime_bindings": [
+        "source_latitude",
+        "source_longitude",
+        "start_time"
+      ]
+    },
+    {
+      "confidence_level": "medium",
+      "confidence_score": 0.6,
+      "effect": "emergency_vehicle_presence",
+      "model_family": "network",
+      "model_name": "network_road_diffusion",
+      "output_semantics": "C_emergency_vehicle_presence(g,t|h_j) in [0,1]",
+      "parameters": {
+        "diffusion_speed_kmph": 35.0,
+        "directionality": "bidirectional",
+        "hop_decay": 0.7,
+        "max_hops": 4,
+        "network_type": "road",
+        "peak_intensity": 0.7,
+        "time_decay_hours": 3.0
+      },
+      "rationale": "Fire response commonly generates emergency vehicle movement along roads near the incident, so a road-network diffusion model is an appropriate reusable default.",
+      "runtime_bindings": [
+        "source_latitude",
+        "source_longitude",
+        "start_time"
+      ]
+    }
+  ],
+  "incident_type": "fire",
+  "max_effect_models": 3,
+  "model_scope": "incident_type_template",
+  "reusable_across_hypotheses": true,
+  "runtime_binding_policy": {
+    "description": "This file is reusable for the incident type. Bind source_latitude, source_longitude, and start_time from each concrete source hypothesis when instantiating the model.",
+    "required_bindings": [
+      "source_latitude",
+      "source_longitude",
+      "start_time"
+    ]
+  },
+  "runtime_bindings": [
+    "source_latitude",
+    "source_longitude",
+    "start_time"
+  ],
+  "schema_version": "incident_propagation_template.v1",
+  "template_scope": "incident_type"
+}

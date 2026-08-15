@@ -1,0 +1,88 @@
+{
+  "absolute_constraints": [],
+  "available_static_layers": [
+    "buildings",
+    "elevation_meters",
+    "population",
+    "roads"
+  ],
+  "constructor": {
+    "backend": "langchain",
+    "model_name": "gpt-5.4"
+  },
+  "incident_type": "terrorist incident",
+  "schema_version": "source_constraint_model.v1",
+  "semantics": {
+    "absolute_constraints": "Hard filters over possible source cells when the corresponding static layer is available.",
+    "weighted_preferences": "Soft preferences in [0,1] used to bias sampling and proposal weight."
+  },
+  "template_scope": "incident_type",
+  "weighted_preferences": [
+    {
+      "direction": "higher",
+      "feature_path": "population.population",
+      "rationale": "terrorist incidents often target or occur near populated areas",
+      "weight": 0.85
+    },
+    {
+      "direction": "present",
+      "feature_path": "roads.roads",
+      "rationale": "general road access can support approach, attack, or escape",
+      "weight": 0.7
+    },
+    {
+      "direction": "present",
+      "feature_path": "roads.Primary Roads",
+      "rationale": "major roads improve access to high-value or crowded locations",
+      "weight": 0.6
+    },
+    {
+      "direction": "higher",
+      "feature_path": "buildings.buildings",
+      "rationale": "built-up areas contain more potential targets and activity",
+      "weight": 0.75
+    },
+    {
+      "direction": "present",
+      "feature_path": "buildings.Hospitals",
+      "rationale": "critical civilian infrastructure can be potential targets",
+      "weight": 0.35
+    },
+    {
+      "direction": "present",
+      "feature_path": "buildings.Local_Law_Enforcement",
+      "rationale": "government and security facilities can be symbolic targets",
+      "weight": 0.3
+    },
+    {
+      "direction": "present",
+      "feature_path": "buildings.Fire and Emergency Medical Service (EMS) Stations",
+      "rationale": "public safety facilities may be targeted in some incidents",
+      "weight": 0.25
+    },
+    {
+      "direction": "present",
+      "feature_path": "buildings.Power_Plants",
+      "rationale": "critical infrastructure can be attractive targets",
+      "weight": 0.45
+    },
+    {
+      "direction": "present",
+      "feature_path": "buildings.Principal Ports",
+      "rationale": "major transportation and economic nodes can be attractive targets",
+      "weight": 0.3
+    },
+    {
+      "direction": "present",
+      "feature_path": "buildings.Aviation Facilities",
+      "rationale": "aviation sites are high-visibility transportation infrastructure",
+      "weight": 0.35
+    },
+    {
+      "direction": "present",
+      "feature_path": "buildings.cellular",
+      "rationale": "communications infrastructure may be relevant for targeting or disruption",
+      "weight": 0.2
+    }
+  ]
+}
