@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="IncidentLens infers city-scale incidents from heterogeneous urban observations.">
+  <meta property="og:title" content="IncidentLens">
+  <meta property="og:description" content="From scattered urban observations to coherent incident records.">
+  <meta property="og:type" content="website">
+  <meta name="theme-color" content="#101b2d">
+  <title>IncidentLens · City-scale incident inference</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&amp;family=Manrope:wght@500;600;700;800&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="nav-shell">
+    <nav class="nav wrap" aria-label="Main navigation">
+      <a class="brand" href="#top" aria-label="IncidentLens home">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span>IncidentLens</span>
+      </a>
+      <div class="nav-links">
+        <a href="#approach">Approach</a>
+        <a href="#results">Results</a>
+        <a href="#resources">Resources</a>
+      </div>
+    </nav>
+  </header>
+
+  <main id="top">
+    <section class="hero wrap">
+      <div class="hero-copy reveal">
+        <p class="eyebrow">Urban sensing · Spatiotemporal reasoning</p>
+        <h1>See the incident.<br><span>Not just the signals.</span></h1>
+        <p class="lede">IncidentLens turns sparse, indirect observations from across a city into coherent incident hypotheses—connecting what happened, where it began, and how it evolved.</p>
+        <p class="authors">Brian Wang · Oliver Wang · Gaofeng Dong · Mani Srivastava</p>
+        <div class="actions" id="resources">
+          <a class="button primary" href="incidentlens.pdf">Read the paper <span aria-hidden="true">↗</span></a>
+          <a class="button secondary" href="https://github.com/nesl/IncidentLens">View code <span aria-hidden="true">↗</span></a>
+        </div>
+      </div>
+      <div class="hero-visual reveal" aria-label="Stylized city sensing network">
+        <div class="map-grid"></div>
+        <svg viewBox="0 0 620 560" role="img" aria-label="Distributed urban observations converging on an inferred incident">
+          <defs>
+            <linearGradient id="beam" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#61d7bf"/><stop offset="1" stop-color="#73a9ff"/></linearGradient>
+            <filter id="glow"><feGaussianBlur stdDeviation="8" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+          </defs>
+          <g class="roads" fill="none" stroke="#6f819d" stroke-width="2">
+            <path d="M20 85 C160 180 190 72 330 134 S520 235 610 155"/><path d="M-10 410 C120 350 195 445 318 390 S485 260 640 322"/>
+            <path d="M130 -20 C94 130 212 200 159 350 S90 500 122 590"/><path d="M480 -10 C420 100 502 215 450 330 S410 490 508 580"/>
+          </g>
+          <g class="links" stroke="url(#beam)" stroke-width="2" stroke-dasharray="6 7" fill="none">
+            <path d="M96 132 Q255 160 330 292"/><path d="M497 106 Q414 175 330 292"/><path d="M114 448 Q230 350 330 292"/><path d="M516 420 Q418 345 330 292"/>
+          </g>
+          <g class="sensor"><circle cx="96" cy="132" r="8"/><circle cx="96" cy="132" r="19" class="ring"/><text x="55" y="104">TEXT</text></g>
+          <g class="sensor"><circle cx="497" cy="106" r="8"/><circle cx="497" cy="106" r="19" class="ring"/><text x="464" y="77">IMAGE</text></g>
+          <g class="sensor"><circle cx="114" cy="448" r="8"/><circle cx="114" cy="448" r="19" class="ring"/><text x="66" y="489">TRAFFIC</text></g>
+          <g class="sensor"><circle cx="516" cy="420" r="8"/><circle cx="516" cy="420" r="19" class="ring"/><text x="476" y="460">AIR</text></g>
+          <g filter="url(#glow)"><circle cx="330" cy="292" r="79" fill="#eb6b42" opacity=".13"/><circle cx="330" cy="292" r="48" fill="#eb6b42" opacity=".22"/><circle cx="330" cy="292" r="17" fill="#ff8058"/></g>
+          <text x="330" y="380" text-anchor="middle" class="incident-label">INFERRED INCIDENT</text>
+        </svg>
+        <div class="signal-card one"><span>07:42</span><b>Smoke report</b><small>confidence 0.86</small></div>
+        <div class="signal-card two"><span>07:47</span><b>Traffic anomaly</b><small>3.2 km away</small></div>
+      </div>
+    </section>
+
+    <section class="metric-strip">
+      <div class="wrap metrics reveal">
+        <div><strong>0.664</strong><span>F<sub>2</sub> score</span></div>
+        <div><strong>0.762</strong><span>recall</span></div>
+        <div><strong>3.9×</strong><span>strongest-baseline F<sub>2</sub></span></div>
+        <div><strong>0.98</strong><span>false positives / run</span></div>
+      </div>
+    </section>
+
+    <section class="section wrap" id="approach">
+      <div class="section-heading reveal">
+        <p class="eyebrow">The challenge</p>
+        <h2>Cities reveal effects<br>before they reveal causes.</h2>
+        <p>A camera sees haze. A road sensor sees congestion. A public report arrives late and imprecisely located. Each signal is incomplete; together, they can describe the hidden event.</p>
+      </div>
+      <div class="challenge-grid reveal">
+        <article><span>01</span><h3>Indirect evidence</h3><p>Sensors often observe the downstream effects of an incident rather than its source.</p></article>
+        <article><span>02</span><h3>Different dynamics</h3><p>Wildfire, flooding, civil activity, and infrastructure failures move through a city differently.</p></article>
+        <article><span>03</span><h3>Compositional events</h3><p>Local incidents may be related parts of a larger emergency—or unrelated anomalies that should stay separate.</p></article>
+      </div>
+    </section>
+
+    <section class="section architecture">
+      <div class="wrap split">
+        <div class="section-heading sticky reveal">
+          <p class="eyebrow">How it works</p>
+          <h2>Reason backward from evidence.</h2>
+          <p>IncidentLens converts multimodal streams into semantic observations, proposes competing source hypotheses, and updates them as evidence arrives.</p>
+          <ul class="check-list">
+            <li>Incident-specific spatial priors</li><li>Propagation and decay models</li><li>Streaming hypothesis maintenance</li><li>Clustering and stability checks</li>
+          </ul>
+        </div>
+        <figure class="paper-figure reveal">
+          <img src="assets/system-architecture.png" alt="IncidentLens system architecture from multimodal data sources through hypothesis engine and incident discovery" loading="lazy">
+          <figcaption>System architecture. Models encode compact incident-specific assumptions inside one shared inference engine.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section wrap pipeline-section">
+      <div class="section-heading centered reveal">
+        <p class="eyebrow">A shared semantic layer</p>
+        <h2>One language for heterogeneous signals.</h2>
+        <p>Text, images, and time series become normalized observations with location, time, effect, and confidence—so the detector can reason across modalities.</p>
+      </div>
+      <figure class="wide-figure reveal">
+        <img src="assets/observation-pipeline.png" alt="Observation-to-record pipeline showing heterogeneous inputs normalized into semantic observation records" loading="lazy">
+      </figure>
+    </section>
+
+    <section class="section results" id="results">
+      <div class="wrap">
+        <div class="section-heading reveal">
+          <p class="eyebrow">Evaluation</p>
+          <h2>Designed for sparse,<br>messy urban evidence.</h2>
+        </div>
+        <div class="result-layout reveal">
+          <div class="result-feature">
+            <div class="big-number">17<span>/29</span></div>
+            <h3>reported real incidents matched</h3>
+            <p>Across real Los Angeles data, IncidentLens achieved the best F<sub>2</sub> among evaluated methods and often surfaced supporting evidence before the earliest external article.</p>
+          </div>
+          <div class="result-bars" aria-label="Synthetic low-level detection F2 scores">
+            <p class="chart-title">Synthetic detection · F<sub>2</sub> score</p>
+            <div class="bar ours"><span>IncidentLens</span><i style="--value: 100%"></i><b>0.664</b></div>
+            <div class="bar"><span>Strongest baseline</span><i style="--value: 25.6%"></i><b>0.170</b></div>
+            <div class="chart-note">Higher is better · aggregate synthetic low-level evaluation</div>
+          </div>
+        </div>
+        <p class="results-note reveal">Results are reported in the current manuscript and may change as the work evolves.</p>
+      </div>
+    </section>
+
+    <section class="section wrap cta reveal">
+      <div><p class="eyebrow">Explore the project</p><h2>Build on IncidentLens.</h2><p>Read the system design, reproduce the detector, or connect a normalized urban observation stream.</p></div>
+      <div class="actions"><a class="button light" href="incidentlens.pdf">Paper ↗</a><a class="button outline-light" href="https://github.com/nesl/IncidentLens">GitHub ↗</a></div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap footer-inner">
+      <p><strong>IncidentLens</strong><br>Networked &amp; Embedded Systems Laboratory<br>UCLA</p>
+      <p class="credit">Inspired by the <a href="https://nesl.github.io/cadet-web/">CADET project page</a> and the <a href="https://github.com/eliahuhorwitz/Academic-project-page-template">Academic Project Page Template</a>.</p>
+    </div>
+  </footer>
+  <script src="assets/site.js"></script>
+</body>
+</html>

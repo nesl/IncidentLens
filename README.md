@@ -10,6 +10,10 @@ The implementation paper is available at
 [`docs/incidentlens.pdf`](docs/incidentlens.pdf). Reading it is not required to
 install or run the software.
 
+The static project website lives in [`docs/`](docs/) and is ready to publish
+with GitHub Pages by selecting **Deploy from a branch**, the default branch,
+and the `/docs` folder in the repository's Pages settings.
+
 ## Repository roles
 
 IncidentLens is one part of a three-repository workflow:
