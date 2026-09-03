@@ -1,7 +1,7 @@
 # IncidentLens
 
 IncidentLens detects city-scale incidents from the enriched observation stream
-produced by Urban Observations. It maintains competing hypotheses over space and
+produced by Urban Observation Processing. It maintains competing hypotheses over space and
 time, then writes incident predictions and optionally updates a live map.
 
 The implementation paper is in [`docs/incidentlens.pdf`](docs/incidentlens.pdf).
@@ -12,13 +12,13 @@ Pages.
 
 | Component | Purpose | Required? |
 | --- | --- | --- |
-| Urban Observations receiver/enrichment | Receives observations, applies shared anomaly gating and enrichment, and writes the durable common stream | Yes |
+| Urban Observation Processing | Receives observations, applies shared anomaly gating and enrichment, and writes the durable common stream | Yes |
 | IncidentLens pipeline | Adapts the common stream and performs detection | Yes |
 | IncidentLens visualization | Displays observations and predictions at `http://127.0.0.1:8000` | No |
-| IncidentLens Benchmarks | Generates or replays synthetic data and evaluates results | No |
+| IncidentLens Benchmarks | Owns private labels and evaluates detector results | No |
 
 ```text
-Urban Observations sender
+Observation replay sender
           |
           v
 receiver + shared enrichment ---> observations.jsonl
@@ -43,7 +43,7 @@ the same shared service when an observation is inside an active hypothesis.
 Requirements:
 
 - Docker with Compose
-- `urban-observations` and `incidentlens` cloned as sibling directories
+- `urban-observation-processing` and `incidentlens` cloned as sibling directories
 - an OpenAI API key
 
 Create the private configuration:
@@ -60,8 +60,8 @@ ignored by Git.
 Start the shared processing services:
 
 ```bash
-cd ../urban-observations
-./docker-start processing-up
+cd ../urban-observation-processing
+./docker-start up
 ```
 
 Then start IncidentLens:
@@ -81,6 +81,13 @@ Open `http://127.0.0.1:8000/`. The wrappers connect both repositories through
 the `urban-observations-processing` Docker network and derive mounts from their
 configuration files.
 
+IncidentLens needs **one routine command**: `./docker-start up` for detection,
+or `./docker-start visual` to start detection plus the optional map. These are
+alternatives, not two required commands. A new checkout uses three commands for
+configuration and startup (`cp`, `chmod`, and one wrapper command). Shared
+processing is a separate deployment whose command count is documented in its
+own repository.
+
 ## Configuration
 
 The commands read `./config.json` by default. Start from
@@ -89,7 +96,7 @@ The commands read `./config.json` by default. Start from
 | Setting | Meaning |
 | --- | --- |
 | `openai.api` | API key used by the full model |
-| `processing.enrichment_url` | Shared Urban Observations enrichment endpoint |
+| `processing.enrichment_url` | Shared enrichment endpoint |
 | `processing.enriched_stream_path` | Durable enriched JSONL stream |
 | `detection.incident_types` | Text file containing one permitted incident type per line |
 | `detection.baseline` | Detector implementation; normally `incidentlens` |
@@ -111,23 +118,23 @@ environment:
 python3.10 -m venv .venv
 . .venv/bin/activate
 python -m pip install --upgrade pip setuptools wheel
-python -m pip install -e ../urban-observations
+python -m pip install -e ../urban-observation-processing
 python -m pip install -r requirements.txt
 python -m pip install --no-deps -e .
 python -m detection.full_pipeline
 ```
 
-The editable Urban Observations dependency provides the shared data model and
+The editable processing dependency provides the shared data model and
 enrichment client; it does not start collectors. To check an installation
 without running models, use `python -m detection.full_pipeline --help`.
 
 ## Synthetic replay
 
-Synthetic generation and private labels live in the sibling
-`incidentlens-benchmarks` repository. Its common-observation emitter sends data
-through the same Urban Observations receiver and enrichment path as real data.
-The opaque synthetic run ID separates results without exposing ground truth to
-the detector. See that repository's README for replay commands.
+`urban-observation-simulator` generates completed datasets,
+`urban-observation-processing` replays and enriches them, and
+`incidentlens-benchmarks` keeps private labels and evaluates predictions. The
+opaque synthetic run ID separates results without exposing ground truth to the
+detector. IncidentLens requires no synthetic-specific mode or configuration.
 
 ## Outputs
 
@@ -144,7 +151,7 @@ separate. Evaluation and authoritative labels remain in
 
 ## Troubleshooting
 
-- `No module named processing`: install the sibling Urban Observations package
+- `No module named processing`: install the sibling Urban Observation Processing package
   as shown above.
 - Configuration error: copy `config.example.json` to `config.json` and fill in
   the API key and writable paths.

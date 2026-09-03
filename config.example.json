@@ -2,7 +2,7 @@
   "openai": {"api": "replace_me"},
   "processing": {
     "enrichment_url": "http://127.0.0.1:8770",
-    "enriched_stream_path": "../urban-observations/processing-output/observations.jsonl"
+    "enriched_stream_path": "../urban-observation-processing/processing-output/observations.jsonl"
   },
   "detection": {
     "incident_types": "detection/filtered_incidents.txt",

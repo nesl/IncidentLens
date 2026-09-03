@@ -45,7 +45,7 @@ def host_path(value, default):
     path = Path(value or default).expanduser()
     return path if path.is_absolute() else (repo / path).resolve()
 
-stream = host_path(processing.get("enriched_stream_path"), "../urban-observations/processing-output/observations.jsonl")
+stream = host_path(processing.get("enriched_stream_path"), "../urban-observation-processing/processing-output/observations.jsonl")
 runtime = host_path(paths.get("runtime_root"), "./runtime")
 results = host_path(paths.get("results_root"), "./results")
 cache = host_path(paths.get("observation_cache_root"), "./cache").parent

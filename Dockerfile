@@ -5,11 +5,11 @@ WORKDIR /build
 COPY requirements.txt /build/incidentlens/requirements.txt
 RUN pip install --no-cache-dir -r /build/incidentlens/requirements.txt
 
-COPY --from=urban_observations / /build/urban-observations
+COPY --from=observation_processing / /build/urban-observation-processing
 COPY pyproject.toml README.md /app/
 COPY detection /app/detection
 COPY utilities /app/utilities
-RUN pip install --no-cache-dir --no-deps /build/urban-observations \
+RUN pip install --no-cache-dir --no-deps /build/urban-observation-processing \
     && pip install --no-cache-dir --no-deps /app \
     && rm -rf /build
 

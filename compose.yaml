@@ -3,7 +3,7 @@ x-app: &app
     context: .
     dockerfile: Dockerfile
     additional_contexts:
-      urban_observations: ../urban-observations
+      observation_processing: ../urban-observation-processing
   image: incidentlens:local
   user: "${INCIDENTLENS_UID:-1000}:${INCIDENTLENS_GID:-1000}"
   restart: unless-stopped
