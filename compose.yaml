@@ -1,0 +1,49 @@
+x-app: &app
+  build:
+    context: .
+    dockerfile: Dockerfile
+    additional_contexts:
+      urban_observations: ../urban-observations
+  image: incidentlens:local
+  user: "${INCIDENTLENS_UID:-1000}:${INCIDENTLENS_GID:-1000}"
+  restart: unless-stopped
+  volumes:
+    - ./.runtime/config.docker.json:/app/config.json:ro
+
+services:
+  pipeline:
+    <<: *app
+    networks: [processing-network]
+    volumes:
+      - ./.runtime/config.docker.json:/app/config.json:ro
+      - type: bind
+        source: ${INCIDENTLENS_STREAM_FOLDER:?Run ./docker-start instead of docker compose directly}
+        target: /streams
+        read_only: true
+      - type: bind
+        source: ${INCIDENTLENS_RUNTIME_FOLDER:?Run ./docker-start instead of docker compose directly}
+        target: /runtime
+      - type: bind
+        source: ${INCIDENTLENS_RESULTS_FOLDER:?Run ./docker-start instead of docker compose directly}
+        target: /results
+      - type: bind
+        source: ${INCIDENTLENS_CACHE_FOLDER:?Run ./docker-start instead of docker compose directly}
+        target: /cache
+
+  visualization:
+    <<: *app
+    profiles: ["visualization"]
+    networks: [processing-network]
+    command: ["python", "-m", "detection.visualization.server", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "127.0.0.1:${INCIDENTLENS_VISUALIZATION_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/config',timeout=2).read()"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+networks:
+  processing-network:
+    external: true
+    name: urban-observations-processing
