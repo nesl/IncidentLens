@@ -77,7 +77,6 @@ def make_circle(lat, lon, radius_km, cell_km=1):
     return Polygon(coords)
 
 # For visualization
-# from detection.visualization.geo_tools import highlight_geo
 
 class GeoManager:
 
@@ -529,4 +528,3 @@ if __name__ == "__main__":
 
     # Visualize it
     # highlight_geo(record["geometry"], location, cell_km=0.25)
-

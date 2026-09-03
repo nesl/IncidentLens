@@ -278,7 +278,7 @@ COMPOSITION_LAYER_KEYWORDS = (
 )
 
 # Layers that should remain stored when full_pipeline.py clears the visualization
-# on startup. These are static context layers populated by geo_tools; dynamic
+# on startup. These are static context layers supplied through the API; dynamic
 # incident/hypothesis/ground-truth overlays are removed.
 DEFAULT_STATIC_VISUALIZATION_LAYERS = {
     "population",

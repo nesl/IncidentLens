@@ -1,236 +1,152 @@
 # IncidentLens
 
-IncidentLens infers city-scale incidents from streams of heterogeneous urban
-observations. It consumes normalized `REPORT` JSON objects, converts each report
-into semantic evidence, maintains competing source hypotheses over space and
-time, and emits low-level incident predictions and optional incident
-compositions.
+IncidentLens detects city-scale incidents from the enriched observation stream
+produced by Urban Observations. It maintains competing hypotheses over space and
+time, then writes incident predictions and optionally updates a live map.
 
-The implementation paper is available at
-[`docs/incidentlens.pdf`](docs/incidentlens.pdf). Reading it is not required to
-install or run the software.
+The implementation paper is in [`docs/incidentlens.pdf`](docs/incidentlens.pdf).
+The static project site is in [`docs/`](docs/) and can be published with GitHub
+Pages.
 
-The static project website lives in [`docs/`](docs/) and is ready to publish
-with GitHub Pages by selecting **Deploy from a branch**, the default branch,
-and the `/docs` folder in the repository's Pages settings.
+## How the pieces fit together
 
-## Repository roles
-
-IncidentLens is one part of a three-repository workflow:
-
-- `urban-observations` defines the normalized `REPORT` contract and collects raw
-  observations.
-- `incidentlens` contains the streaming detector and baseline implementations.
-- `incidentlens-benchmarks` contains synthetic generation, real-data replay,
-  labels, experiment orchestration, and evaluation.
-
-IncidentLens does not read the raw Urban Observations archive directly. The
-benchmark emitters convert synthetic or real source files into normalized
-reports and send them to IncidentLens over a local TCP socket.
+| Component | Purpose | Required? |
+| --- | --- | --- |
+| Urban Observations receiver/enrichment | Receives observations, applies shared anomaly gating and enrichment, and writes the durable common stream | Yes |
+| IncidentLens pipeline | Adapts the common stream and performs detection | Yes |
+| IncidentLens visualization | Displays observations and predictions at `http://127.0.0.1:8000` | No |
+| IncidentLens Benchmarks | Generates or replays synthetic data and evaluates results | No |
 
 ```text
-raw or synthetic files
-        │
-        ▼
-benchmark emitter ── normalized REPORT JSONL ──► IncidentLens :8765
-                                                    │
-                                                    ├── semantic observation model
-                                                    ├── source hypotheses
-                                                    ├── clustering and prediction
-                                                    └── result JSON files
+Urban Observations sender
+          |
+          v
+receiver + shared enrichment ---> observations.jsonl
+                                         |
+                                         v
+                              IncidentLens detection ---> results
+                                         |
+                                         +---> optional map
 ```
 
-## Requirements
+IncidentLens does not run a second receiver and does not read raw archives. It
+follows the enriched JSONL stream using its own restart-safe byte offset. Real
+and synthetic observations use the same schema and are recognized
+automatically.
 
-- Python 3.10 or newer
-- An OpenAI API key for the full IncidentLens model
-- Enough local storage for caches and experiment results
-- Optional: Neo4j for the legacy tool/MCP workflows
-- Optional: CUDA for faster embedding and vision models
+Shared annotations are authoritative. IncidentLens does not repeat routine
+LLM, VLM, geocoding, or anomaly work. It may request forced enrichment through
+the same shared service when an observation is inside an active hypothesis.
 
-The lightweight unit tests and command help do not contact paid APIs.
+## Quick start with Docker
 
-## Install the paired repositories
+Requirements:
 
-Clone all three repositories as siblings and use one virtual environment:
+- Docker with Compose
+- `urban-observations` and `incidentlens` cloned as sibling directories
+- an OpenAI API key
 
-```text
-incidentlens-workspace/
-├── urban-observations/
-├── incidentlens/
-└── incidentlens-benchmarks/
+Create the private configuration:
+
+```bash
+cd incidentlens
+cp config.example.json config.json
+chmod 600 config.json
 ```
 
-From `incidentlens-workspace/`:
+Edit `config.json`, especially `openai.api` and the writable paths. The file is
+ignored by Git.
+
+Start the shared processing services:
+
+```bash
+cd ../urban-observations
+./docker-start processing-up
+```
+
+Then start IncidentLens:
+
+```bash
+cd ../incidentlens
+./docker-start up
+```
+
+To include the optional visualization server, use:
+
+```bash
+./docker-start visual
+```
+
+Open `http://127.0.0.1:8000/`. The wrappers connect both repositories through
+the `urban-observations-processing` Docker network and derive mounts from their
+configuration files.
+
+## Configuration
+
+The commands read `./config.json` by default. Start from
+[`config.example.json`](config.example.json).
+
+| Setting | Meaning |
+| --- | --- |
+| `openai.api` | API key used by the full model |
+| `processing.enrichment_url` | Shared Urban Observations enrichment endpoint |
+| `processing.enriched_stream_path` | Durable enriched JSONL stream |
+| `detection.incident_types` | Text file containing one permitted incident type per line |
+| `detection.baseline` | Detector implementation; normally `incidentlens` |
+| `detection.follow_input` | Wait for new complete records when the stream reaches EOF |
+| `visualization.enabled` | Send live layers to the optional map server |
+| `paths.*` | Writable runtime, result, and cache directories |
+
+The cursor is managed automatically under `paths.runtime_root/state`. It
+advances only after successful processing and resets safely if the stream is
+replaced. Command-line flags are available as temporary overrides; normal use
+requires no pipeline arguments.
+
+## Local Python alternative
+
+Python 3.10 or newer is required. Keep IncidentLens in its own virtual
+environment:
 
 ```bash
 python3.10 -m venv .venv
 . .venv/bin/activate
 python -m pip install --upgrade pip setuptools wheel
-
-python -m pip install --no-deps -e ./urban-observations
-
-python -m pip install -r ./incidentlens/requirements.txt
-python -m pip install --no-deps -e ./incidentlens
-
-python -m pip install -r ./incidentlens-benchmarks/requirements.txt
-python -m pip install --no-deps -e ./incidentlens-benchmarks
+python -m pip install -e ../urban-observations
+python -m pip install -r requirements.txt
+python -m pip install --no-deps -e .
+python -m detection.full_pipeline
 ```
 
-Installing Urban Observations with `--no-deps` is sufficient here because
-IncidentLens uses its `observation_contract` package, not its acquisition jobs.
+The editable Urban Observations dependency provides the shared data model and
+enrichment client; it does not start collectors. To check an installation
+without running models, use `python -m detection.full_pipeline --help`.
 
-## Configure IncidentLens
+## Synthetic replay
 
-From the `incidentlens/` directory:
-
-```bash
-cp config.example.json config.json
-cp .env.example .env
-chmod 600 config.json .env
-```
-
-Edit `.env`:
-
-```dotenv
-OPENAI_API_KEY=your_openai_api_key
-NEO4J_PASSWORD=your_neo4j_password
-LANGSMITH_API_KEY=
-INCIDENTLENS_RUNTIME_ROOT=/absolute/path/to/incidentlens-runtime
-INCIDENTLENS_RESULTS_ROOT=/absolute/path/to/incidentlens-results
-INCIDENTLENS_OBSERVATION_CACHE_ROOT=/absolute/path/to/incidentlens-cache/by_incident
-INCIDENTLENS_REAL_OBSERVATION_CACHE_ROOT=/absolute/path/to/incidentlens-cache/real_data
-```
-
-`LANGSMITH_API_KEY` may remain empty. A Neo4j password is needed only by the
-Neo4j-backed tool workflows, but it must have a value because the example
-configuration references it.
-
-Load the file in every terminal used for a run:
-
-```bash
-set -a
-. ./.env
-set +a
-export URBAN_SYSTEM_CONFIG="$PWD/config.json"
-```
-
-Secrets remain in `.env`. `config.json` contains `${VARIABLE}` references and
-is ignored by Git. Missing environment variables produce an error naming the
-missing variable.
-
-## Writable directory layout
-
-All runtime storage can be outside the repository:
-
-```text
-${INCIDENTLENS_RUNTIME_ROOT}/
-├── outputs/
-├── temp/
-├── hypotheses/
-├── incidents/
-└── model_cache/
-
-${INCIDENTLENS_OBSERVATION_CACHE_ROOT}/<batch>/<incident>/...
-${INCIDENTLENS_REAL_OBSERVATION_CACHE_ROOT}/<source>/YYYYMMDD/...
-${INCIDENTLENS_RESULTS_ROOT}/<method>/<experiment>/<incident-or-date>/...
-```
-
-The command-line options `--runtime-root`, `--results-root`,
-`--observation-cache-root`, and `--real-observation-cache-root` override the
-configured paths for one run. Propagation, clustering, and source-constraint
-models tracked under `detection/` are read-only repository assets.
-
-## Test the installation
-
-From `incidentlens/` with the shared environment activated:
-
-```bash
-python -m unittest discover -s tests -v
-python -m detection.full_pipeline --help
-```
-
-The tests exercise the baseline interface and configurable runtime paths. They
-do not require configuration, databases, model downloads, or API calls.
-
-## Run IncidentLens manually
-
-IncidentLens is a streaming server. Start it first from `incidentlens/`:
-
-```bash
-python -m detection.full_pipeline \
-  --incident-types detection/filtered_incidents.txt \
-  --baseline incidentlens
-```
-
-It listens on `127.0.0.1:8765` and waits for a benchmark emitter. The incident
-type file is required and must contain one allowed type per line.
-
-In a second terminal, activate the same environment and run an emitter from the
-benchmark repository. For example, after generating synthetic data:
-
-```bash
-cd ../incidentlens-benchmarks
-python -m evaluation.synthetic_emitter \
-  --batch-root /absolute/path/to/simulator-output/smoke \
-  --emit-to-socket \
-  --wait-for-socket-ack \
-  --no-display-ground-truth \
-  --no-display-sensor-locations
-```
-
-The emitter sends one newline-delimited report at a time and waits for an ACK
-after IncidentLens finishes processing it. The benchmark README documents data
-generation, automated paired runs, real-data replay, and evaluation.
-
-For a local protocol smoke test without OpenAI calls, run the direct-observation
-baseline with the heuristic observation model:
-
-```bash
-python -m detection.full_pipeline \
-  --incident-types detection/filtered_incidents.txt \
-  --baseline direct_observation \
-  --observation-model-backend heuristic
-```
-
-The heuristic backend is intended for installation and socket testing, not for
-reproducing the reported IncidentLens model results.
-
-## Optional visualization
-
-The detector can send layers to its local map server. Start it from the
-IncidentLens repository root:
-
-```bash
-python -m detection.visualization.server
-```
-
-The pipeline continues with its local grid configuration when this server is
-not running; visualization requests may log connection warnings.
+Synthetic generation and private labels live in the sibling
+`incidentlens-benchmarks` repository. Its common-observation emitter sends data
+through the same Urban Observations receiver and enrichment path as real data.
+The opaque synthetic run ID separates results without exposing ground truth to
+the detector. See that repository's README for replay commands.
 
 ## Outputs
 
-Important per-run files include:
+The main outputs are:
 
-- `low_level_results.json`: accepted low-level incident predictions
-- `high_level_results.json`: incident-composition predictions when enabled
-- `timing.json` and pipeline timing JSONL files: runtime measurements
-- runtime hypothesis and candidate-incident JSON/JSONL files under
-  `${INCIDENTLENS_RUNTIME_ROOT}`
+- `low_level_results.json` for accepted low-level predictions
+- `high_level_results.json` for incident compositions, when enabled
+- timing JSON/JSONL files
+- hypotheses and candidate incidents under `paths.runtime_root`
 
-Evaluation code and authoritative labels intentionally live in
-`incidentlens-benchmarks`, so the detector cannot inspect ground truth while it
-runs.
+Results are stored below `paths.results_root`; real and synthetic runs are kept
+separate. Evaluation and authoritative labels remain in
+`incidentlens-benchmarks`.
 
 ## Troubleshooting
 
-- `No module named observation_contract`: install `urban-observations` from the
-  sibling checkout with the editable-install command above.
-- `Required configuration environment variable is not set`: load `.env` with
-  `set -a; . ./.env; set +a`.
-- Emitter connection refused: start `detection.full_pipeline` before the
-  emitter and confirm port `8765` is free.
-- Model or CUDA memory errors: run on CPU or disable optional anomaly models;
-  the complete model stack can require substantial memory.
-- Paths unexpectedly resolve inside another repository: set
-  `URBAN_SYSTEM_CONFIG` to an absolute `config.json` path.
+- `No module named processing`: install the sibling Urban Observations package
+  as shown above.
+- Configuration error: copy `config.example.json` to `config.json` and fill in
+  the API key and writable paths.
+- No map updates: use `./docker-start visual` and confirm
+  `visualization.enabled` is true.

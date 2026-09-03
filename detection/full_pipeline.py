@@ -1,25 +1,19 @@
 #!/usr/bin/env python3
-"""Full streaming pipeline: emitter -> observation model -> hypotheses.
-
-Run this file first. Then run `synthetic_emitter.py` with SEND_TO_SOCKET=True.
+"""IncidentLens pipeline: enriched Urban Observations -> incident hypotheses.
 
 Data flow
 ---------
 
-    synthetic_emitter.py
-        -> one normalized REPORT over TCP as newline-delimited JSON
-        -> full_pipeline.py
+    observations.jsonl
+        -> durable direct reader
+        -> shared-observation adapter
         -> observation_model.py
         -> observation_model output
         -> hypothesis_evaluation.py updates existing particles
         -> hypothesis_proposal.py proposes new particles
         -> active particles are saved and visualized on the grid server
 
-The TCP protocol supports backpressure. After each REPORT, this process sends an
-ACK only after the observation model, hypothesis evaluation, proposal, pruning,
-and map update have all finished.
-
-For easier development, edit settings directly inside `main()`.
+The durable input offset advances only after processing and output complete.
 """
 
 from __future__ import annotations
@@ -32,7 +26,6 @@ import os
 import re
 import resource
 import shutil
-import socket
 import sqlite3
 import sys
 import time
@@ -43,7 +36,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from utilities.util import get_config as get_config_util  # type: ignore
-from observation_contract import normalize_report
+from detection.report import normalize_input_report
+from detection.jsonl_input import JSONLServer
 
 
 try:  # package execution: python -m detection.full_pipeline
@@ -85,10 +79,6 @@ except Exception:  # script/local execution
     except Exception:
         from observation_model import SCORE_TO_LEVEL as SCORE_TO_LEVEL_THRESHOLDS  # type: ignore
 
-try:
-    from detection.anomaly_detection import MultimodalAnomalyDetector  # type: ignore
-except Exception:
-    from anomaly_detection import MultimodalAnomalyDetector  # type: ignore
 
 
 try:
@@ -1583,6 +1573,10 @@ def result_output_dir_for_report(
         except Exception:
             pass
         return base / _safe_result_component(incident_name, default="unknown_incident")
+    metadata = report.get("metadata") if isinstance(report.get("metadata"), dict) else {}
+    raw = metadata.get("raw") if isinstance(metadata.get("raw"), dict) else {}
+    if raw.get("synthetic") is True and raw.get("run"):
+        return base / "synthetic" / _safe_result_component(raw["run"], default="unknown_run")
     return base / _observation_date_yyyymmdd(report, output)
 
 
@@ -2513,7 +2507,7 @@ def import_synthetic_visualization_helpers() -> Optional[Tuple[Any, Any, Any, An
     The full pipeline can display synthetic ground truth and report locations even
     when the emitter is only responsible for socket streaming.  These helpers are
     intentionally optional: if the project layout does not include
-    synthetic_emitter.py or visualization.geo_tools.py, the detection pipeline
+    an external visualization producer, the detection pipeline
     continues to run and only logs a warning.
     """
     global _VISUALIZATION_HELPERS_CACHE, _VISUALIZATION_HELPERS_IMPORT_FAILED
@@ -2920,12 +2914,11 @@ def display_report_visualization(
     ):
         return
 
-    helpers = import_synthetic_visualization_helpers()
-    if helpers is None:
-        return
-    display_ground_truth_for_step, display_sensor_observation_location, extract_report_step, extract_report_incident_id = helpers
-
     if display_ground_truth:
+        helpers = import_synthetic_visualization_helpers()
+        if helpers is None:
+            return
+        display_ground_truth_for_step, _, extract_report_step, extract_report_incident_id = helpers
         step = None
         try:
             step = extract_report_step(report)
@@ -2969,14 +2962,31 @@ def display_report_visualization(
 
     if display_sensor_observations:
         try:
-            display_sensor_observation_location(
-                report,
-                layer_name=sensor_observation_layer_name,
-                cell_km=sensor_observation_cell_km,
-                color=sensor_observation_color,
-                color_intensity=sensor_observation_color_intensity,
-                visible=sensor_observation_visible,
+            location = report.get("location") if isinstance(report.get("location"), dict) else {}
+            lat = float(location["latitude"])
+            lon = float(location["longitude"])
+            if grid_config is None or not hasattr(grid_config, "latlon_to_index"):
+                raise ValueError("grid configuration cannot convert coordinates")
+            i, j = grid_config.latlon_to_index(lat, lon, clamp=False)
+            grid_server._request_json(
+                "POST",
+                "/highlight_batch_direct",
+                {
+                    "layer_name": sensor_observation_layer_name,
+                    "cell_km": sensor_observation_cell_km,
+                    "visible": sensor_observation_visible,
+                    "data": [{
+                        "i": i,
+                        "j": j,
+                        "text": f"{report.get('sensor_type', 'observation')}: {report.get('sensor_name') or report.get('sensor_id') or report.get('report_id')}",
+                        "color": sensor_observation_color,
+                        "color_intensity": sensor_observation_color_intensity,
+                        "data": {"report_id": report.get("report_id"), "latitude": lat, "longitude": lon},
+                    }],
+                },
             )
+        except (KeyError, TypeError, ValueError):
+            pass
         except Exception as exc:
             log(f"WARNING: failed to display sensor observation location for report {report.get('report_id')!r}: {exc}")
 
@@ -3679,1181 +3689,12 @@ def reset_detection_temp_dir(temp_dir: str | Path) -> None:
     log(f"Cleared detection temp directory: {path}")
 
 
-def _report_image_path(report: Dict[str, Any]) -> Optional[Path]:
-    data = report.get("data") if isinstance(report.get("data"), dict) else {}
-    image_path = data.get("image_filepath") or report.get("image_filepath")
-    if not image_path:
-        return None
-    return Path(str(image_path))
-
-
-def _is_image_anomaly_output(report: Dict[str, Any], output: Dict[str, Any]) -> bool:
-    anomaly_info = output.get("anomaly_only") if isinstance(output.get("anomaly_only"), dict) else {}
-    modality = str(anomaly_info.get("modality") or "").lower()
-    sensor_type = str(report.get("sensor_type") or output.get("sensor_type") or "").lower()
-    return bool(_report_image_path(report)) or modality == "image" or sensor_type in {"cctv", "alertcalifornia", "camera", "image", "traffic_camera"}
-
-
-def _safe_debug_filename_component(value: Any, *, max_len: int = 80) -> str:
-    text = str(value or "unknown").strip()
-    text = re.sub(r"[^A-Za-z0-9_.-]+", "_", text)
-    text = re.sub(r"_+", "_", text).strip("_")
-    if not text:
-        text = "unknown"
-    return text[:max_len]
-
-
-
-
-def _json_safe_for_anomaly_cache(value: Any) -> Any:
-    """Convert report/output content into stable JSON-compatible values."""
-    if isinstance(value, Path):
-        return str(value)
-    if isinstance(value, datetime):
-        return value.astimezone(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-    if isinstance(value, dict):
-        return {str(k): _json_safe_for_anomaly_cache(v) for k, v in sorted(value.items(), key=lambda kv: str(kv[0]))}
-    if isinstance(value, (list, tuple, set)):
-        return [_json_safe_for_anomaly_cache(v) for v in value]
-    if isinstance(value, (str, int, float, bool)) or value is None:
-        return value
-    return str(value)
-
-
-def _stable_json_for_anomaly_cache(value: Any) -> str:
-    return json.dumps(_json_safe_for_anomaly_cache(value), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
-def anomaly_report_cache_key(report: Dict[str, Any]) -> str:
-    """Stable cache key for one normalized report.
-
-    This intentionally includes the full non-internal report content so the cache
-    is safe even if report IDs collide across replays.  It also includes common
-    provenance/image fields so repeated real-emitter runs can pull anomaly
-    outputs without recomputing CLIP/time-series/text scoring.
-    """
-    data = report.get("data") if isinstance(report.get("data"), dict) else {}
-    metadata = report.get("metadata") if isinstance(report.get("metadata"), dict) else {}
-    report_content = {
-        key: value
-        for key, value in report.items()
-        if not str(key).startswith("_")
-    }
-    identity = {
-        "report_id": report.get("report_id"),
-        "report_date": report.get("report_date"),
-        "sensor_id": report.get("sensor_id"),
-        "sensor_type": report.get("sensor_type"),
-        "location": report.get("location"),
-        "image_filepath": data.get("image_filepath") or report.get("image_filepath"),
-        "source_file": metadata.get("source_file"),
-        "source_row_index": metadata.get("source_row_index"),
-        "report_content_sha256": hashlib.sha256(_stable_json_for_anomaly_cache(report_content).encode("utf-8")).hexdigest(),
-    }
-    return hashlib.sha256(_stable_json_for_anomaly_cache(identity).encode("utf-8")).hexdigest()
-
-
-_ANOMALY_TIME_FORMATS = [
-    "%Y-%m-%dT%H:%M:%S",
-    "%Y-%m-%d %H:%M:%S",
-    "%m/%d/%Y %H:%M:%S",
-    "%Y%m%d%H%M%S",
-    "%Y%m%d_%H%M%S",
-    "%Y%m%d",
-]
-
-
-def _parse_anomaly_datetime(value: Any) -> Optional[datetime]:
-    if value is None or value == "":
-        return None
-    if isinstance(value, datetime):
-        return value.replace(tzinfo=None)
-    text = str(value).strip()
-    if not text:
-        return None
-    try:
-        return datetime.fromisoformat(text.replace("Z", "+00:00")).replace(tzinfo=None)
-    except ValueError:
-        pass
-    for fmt in _ANOMALY_TIME_FORMATS:
-        try:
-            return datetime.strptime(text, fmt)
-        except ValueError:
-            continue
-    return None
-
-
-def anomaly_date_hour_from_report(report: Dict[str, Any], output: Optional[Dict[str, Any]] = None) -> Tuple[str, str]:
-    output = output or {}
-    metadata = report.get("metadata") if isinstance(report.get("metadata"), dict) else {}
-    dt = (
-        _parse_anomaly_datetime(report.get("report_date"))
-        or _parse_anomaly_datetime(output.get("report_date"))
-        or _parse_anomaly_datetime(metadata.get("date_str"))
-    )
-    if dt is None:
-        return "unknown_date", "unknown_hour"
-    return dt.strftime("%Y%m%d"), dt.strftime("%H")
-
-
-def normalize_anomaly_modality(report: Dict[str, Any], output: Dict[str, Any]) -> str:
-    anomaly_info = output.get("anomaly_only") if isinstance(output.get("anomaly_only"), dict) else {}
-    modality = str(anomaly_info.get("modality") or "").strip().lower()
-    sensor_type = str(report.get("sensor_type") or output.get("sensor_type") or "").strip().lower()
-    if modality in {"image", "text", "timeseries"}:
-        return modality
-    if _report_image_path(report) is not None or sensor_type in {"cctv", "alertcalifornia", "camera", "image", "traffic_camera"}:
-        return "image"
-    if sensor_type in {"twitter_data", "twitter", "citizen_data", "citizen", "news"}:
-        return "text"
-    return "timeseries"
-
-
-def anomaly_output_score(output: Dict[str, Any]) -> float:
-    anomaly_info = output.get("anomaly_only") if isinstance(output.get("anomaly_only"), dict) else {}
-    try:
-        return float(anomaly_info.get("anomaly_score", 0.0))
-    except (TypeError, ValueError):
-        return 0.0
-
-
-def anomaly_label_count(output: Dict[str, Any]) -> int:
-    return len(output.get("observed_effects") or []) + len(output.get("possible_incidents") or [])
-
-
-def raw_anomaly_candidate(output: Dict[str, Any]) -> bool:
-    anomaly_info = output.get("anomaly_only") if isinstance(output.get("anomaly_only"), dict) else {}
-    return bool(
-        anomaly_info.get("candidate_for_full_observation")
-        or output.get("observed_effects")
-        or output.get("possible_incidents")
-        or anomaly_output_score(output) > 0.0
-    )
-
-
-class AnomalyArchive:
-    """Persistent per-date anomaly cache and hourly JSONL archive.
-
-    Each date gets one SQLite DB for fast key lookups and one folder per hour
-    for human/debug-friendly JSONL shards.  This avoids creating one file per
-    report while still letting repeated emitter runs reuse saved anomaly outputs.
-    """
-
-    def __init__(
-        self,
-        base_dir: str | Path,
-        *,
-        cache_read: bool = True,
-        cache_write: bool = True,
-        write_jsonl_shards: bool = True,
-    ) -> None:
-        self.base_dir = Path(base_dir)
-        self.cache_read = bool(cache_read)
-        self.cache_write = bool(cache_write)
-        self.write_jsonl_shards = bool(write_jsonl_shards)
-        self.base_dir.mkdir(parents=True, exist_ok=True)
-        self._connections: Dict[str, sqlite3.Connection] = {}
-
-    def close(self) -> None:
-        for conn in self._connections.values():
-            try:
-                conn.close()
-            except Exception:
-                pass
-        self._connections.clear()
-
-    def _date_dir(self, date_str: str) -> Path:
-        path = self.base_dir / date_str
-        path.mkdir(parents=True, exist_ok=True)
-        return path
-
-    def _conn_for_date(self, date_str: str) -> sqlite3.Connection:
-        if date_str not in self._connections:
-            db_path = self._date_dir(date_str) / "anomaly_cache.sqlite"
-            conn = sqlite3.connect(str(db_path))
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS anomaly_cache (
-                    cache_key TEXT PRIMARY KEY,
-                    date_str TEXT NOT NULL,
-                    hour_str TEXT NOT NULL,
-                    modality TEXT NOT NULL,
-                    sensor_type TEXT,
-                    sensor_id TEXT,
-                    report_date TEXT,
-                    report_json TEXT NOT NULL,
-                    output_json TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                )
-                """
-            )
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_anomaly_cache_hour ON anomaly_cache(date_str, hour_str, modality)")
-            conn.commit()
-            self._connections[date_str] = conn
-        return self._connections[date_str]
-
-    def get(self, report: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        if not self.cache_read:
-            return None
-        date_str, _hour_str = anomaly_date_hour_from_report(report)
-        cache_key = anomaly_report_cache_key(report)
-        try:
-            conn = self._conn_for_date(date_str)
-            row = conn.execute("SELECT output_json FROM anomaly_cache WHERE cache_key = ?", (cache_key,)).fetchone()
-            if row is None:
-                return None
-            output = json.loads(row[0])
-            anomaly_info = output.setdefault("anomaly_only", {})
-            anomaly_info["cache"] = {
-                "status": "hit",
-                "cache_key": cache_key,
-                "cache_date": date_str,
-                "cache_db": str(self._date_dir(date_str) / "anomaly_cache.sqlite"),
-            }
-            return output
-        except Exception as exc:
-            log(f"WARNING: anomaly archive cache lookup failed: {exc}")
-            return None
-
-    def put(self, report: Dict[str, Any], output: Dict[str, Any]) -> str:
-        cache_key = anomaly_report_cache_key(report)
-        if not self.cache_write:
-            return cache_key
-        date_str, hour_str = anomaly_date_hour_from_report(report, output)
-        modality = normalize_anomaly_modality(report, output)
-        now = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-        report_json = json.dumps(_json_safe_for_anomaly_cache(report), ensure_ascii=False, sort_keys=True)
-        output_json = json.dumps(_json_safe_for_anomaly_cache(output), ensure_ascii=False, sort_keys=True)
-        try:
-            conn = self._conn_for_date(date_str)
-            existed = conn.execute("SELECT 1 FROM anomaly_cache WHERE cache_key = ?", (cache_key,)).fetchone() is not None
-            conn.execute(
-                """
-                INSERT INTO anomaly_cache (
-                    cache_key, date_str, hour_str, modality, sensor_type, sensor_id,
-                    report_date, report_json, output_json, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(cache_key) DO UPDATE SET
-                    output_json = excluded.output_json,
-                    updated_at = excluded.updated_at
-                """,
-                (
-                    cache_key,
-                    date_str,
-                    hour_str,
-                    modality,
-                    str(report.get("sensor_type") or output.get("sensor_type") or ""),
-                    str(report.get("sensor_id") or output.get("sensor_id") or ""),
-                    str(report.get("report_date") or output.get("report_date") or ""),
-                    report_json,
-                    output_json,
-                    now,
-                    now,
-                ),
-            )
-            conn.commit()
-            if self.write_jsonl_shards and not existed:
-                self.append_jsonl_shards(date_str, hour_str, report, output, cache_key=cache_key)
-        except Exception as exc:
-            log(f"WARNING: anomaly archive cache write failed: {exc}")
-        return cache_key
-
-    def append_jsonl_shards(self, date_str: str, hour_str: str, report: Dict[str, Any], output: Dict[str, Any], *, cache_key: str) -> None:
-        hour_dir = self._date_dir(date_str) / hour_str
-        hour_dir.mkdir(parents=True, exist_ok=True)
-        cache_stub = {"cache_key": cache_key, "date_str": date_str, "hour_str": hour_str}
-        with (hour_dir / "observations.jsonl").open("a", encoding="utf-8") as f:
-            f.write(json.dumps({**cache_stub, "report": _json_safe_for_anomaly_cache(report)}, ensure_ascii=False) + "\n")
-        with (hour_dir / "anomaly_outputs.jsonl").open("a", encoding="utf-8") as f:
-            f.write(json.dumps({**cache_stub, "output": _json_safe_for_anomaly_cache(output)}, ensure_ascii=False) + "\n")
-        with (self._date_dir(date_str) / "cache_index.jsonl").open("a", encoding="utf-8") as f:
-            f.write(json.dumps({
-                **cache_stub,
-                "modality": normalize_anomaly_modality(report, output),
-                "sensor_type": report.get("sensor_type") or output.get("sensor_type"),
-                "sensor_id": report.get("sensor_id") or output.get("sensor_id"),
-                "report_date": report.get("report_date") or output.get("report_date"),
-            }, ensure_ascii=False) + "\n")
-
-
-class HourlyTopKAnomalySelector:
-    """Collect raw anomaly detections and select top K per date/hour/modality.
-
-    This selector is online-friendly when reports arrive in nondecreasing
-    report_date order, which is how real_emitter's ordered replay works.  As
-    soon as the stream advances into a later hour, completed earlier hour
-    buckets can be flushed and written immediately rather than waiting until
-    stream_end.
-    """
-
-    def __init__(self, *, top_k_by_modality: Dict[str, int]) -> None:
-        self.top_k_by_modality = dict(top_k_by_modality)
-        self._records: Dict[Tuple[str, str, str], List[Dict[str, Any]]] = {}
-
-    @staticmethod
-    def _hour_key(date_str: str, hour_str: str) -> Tuple[str, str]:
-        return (str(date_str), str(hour_str))
-
-    @staticmethod
-    def _group_is_before(group_key: Tuple[str, str, str], before_date_str: str, before_hour_str: str) -> bool:
-        date_str, hour_str, _modality = group_key
-        return (str(date_str), str(hour_str)) < (str(before_date_str), str(before_hour_str))
-
-    def add(self, report: Dict[str, Any], output: Dict[str, Any], *, cache_key: Optional[str] = None) -> None:
-        if not raw_anomaly_candidate(output):
-            return
-        date_str, hour_str = anomaly_date_hour_from_report(report, output)
-        modality = normalize_anomaly_modality(report, output)
-        score = anomaly_output_score(output)
-        record = {
-            "date_str": date_str,
-            "hour_str": hour_str,
-            "modality": modality,
-            "score": score,
-            "label_count": anomaly_label_count(output),
-            "cache_key": cache_key,
-            "report": report,
-            "output": output,
-        }
-        self._records.setdefault((date_str, hour_str, modality), []).append(record)
-
-    def _select_from_group(self, key: Tuple[str, str, str], records: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        _date_str, _hour_str, modality = key
-        k = int(self.top_k_by_modality.get(modality, 0))
-        if k <= 0:
-            return []
-        records_sorted = sorted(
-            records,
-            key=lambda r: (
-                float(r.get("score", 0.0)),
-                int(r.get("label_count", 0)),
-                str((r.get("report") or {}).get("report_date") or ""),
-                str((r.get("report") or {}).get("report_id") or ""),
-            ),
-            reverse=True,
-        )
-        selected: List[Dict[str, Any]] = []
-        for rank, record in enumerate(records_sorted[:k], start=1):
-            selected_record = dict(record)
-            selected_record["rank_in_hour_modality"] = rank
-            selected.append(selected_record)
-        return selected
-
-    def selected_records(self) -> List[Dict[str, Any]]:
-        selected: List[Dict[str, Any]] = []
-        for key, records in sorted(self._records.items()):
-            selected.extend(self._select_from_group(key, records))
-        return selected
-
-    def _write_selected_records(
-        self,
-        selected: Sequence[Dict[str, Any]],
-        *,
-        archive_dir: str | Path,
-        batch_runs_dir: str | Path,
-        passed_images_dir: Optional[str | Path],
-        save_images: bool,
-        summary_filename: str = "topk_selection_summary.json",
-        append_summary: bool = True,
-    ) -> List[Dict[str, Any]]:
-        archive_dir = Path(archive_dir)
-        batch_runs_dir = Path(batch_runs_dir)
-        image_index_rows: List[Dict[str, Any]] = []
-
-        for record in selected:
-            report = record["report"]
-            output = json.loads(json.dumps(record["output"]))
-            anomaly_info = output.setdefault("anomaly_only", {})
-            anomaly_info["candidate_for_full_observation"] = True
-            anomaly_info["filtered_by_anomaly_detection"] = False
-            anomaly_info["top_k_selection"] = {
-                "selected": True,
-                "date_str": record["date_str"],
-                "hour_str": record["hour_str"],
-                "modality": record["modality"],
-                "rank_in_hour_modality": record["rank_in_hour_modality"],
-                "top_k_for_modality": self.top_k_by_modality.get(record["modality"]),
-                "selection_mode": "online_hourly_flush",
-            }
-            if save_images and record["modality"] == "image" and passed_images_dir is not None:
-                saved_image = save_passed_image_candidate(report, output, passed_images_dir=passed_images_dir)
-                if saved_image is not None:
-                    anomaly_info["saved_candidate_image"] = saved_image
-                    if isinstance(saved_image, dict) and saved_image.get("status") == "saved":
-                        image_index_rows.append(saved_image)
-
-            date_dir = archive_dir / record["date_str"]
-            hour_dir = date_dir / record["hour_str"]
-            hour_dir.mkdir(parents=True, exist_ok=True)
-            selected_row = {
-                "cache_key": record.get("cache_key"),
-                "date_str": record["date_str"],
-                "hour_str": record["hour_str"],
-                "modality": record["modality"],
-                "rank_in_hour_modality": record["rank_in_hour_modality"],
-                "score": record["score"],
-                "label_count": record["label_count"],
-                "selection_mode": "online_hourly_flush",
-                "report": _json_safe_for_anomaly_cache(report),
-                "output": _json_safe_for_anomaly_cache(output),
-            }
-            with (hour_dir / "topk_selected.jsonl").open("a", encoding="utf-8") as f:
-                f.write(json.dumps(selected_row, ensure_ascii=False) + "\n")
-
-            # Batch-runs style selected observations/outputs for downstream full-observation replay.
-            batch_date_dir = batch_runs_dir / record["date_str"]
-            batch_date_dir.mkdir(parents=True, exist_ok=True)
-            with (batch_date_dir / "selected_observations.jsonl").open("a", encoding="utf-8") as f:
-                f.write(json.dumps(_json_safe_for_anomaly_cache(report), ensure_ascii=False) + "\n")
-            with (batch_date_dir / "selected_anomaly_outputs.jsonl").open("a", encoding="utf-8") as f:
-                f.write(json.dumps(_json_safe_for_anomaly_cache(output), ensure_ascii=False) + "\n")
-
-            record["selected_output"] = output
-
-        if append_summary:
-            summary = {
-                "top_k_by_modality": self.top_k_by_modality,
-                "num_selected_in_this_flush": len(selected),
-                "selected_by_date_hour_modality": {},
-            }
-            for record in selected:
-                key = f"{record['date_str']}/{record['hour_str']}/{record['modality']}"
-                summary["selected_by_date_hour_modality"][key] = int(summary["selected_by_date_hour_modality"].get(key, 0)) + 1
-            archive_dir.mkdir(parents=True, exist_ok=True)
-            with (archive_dir / "topk_selection_flushes.jsonl").open("a", encoding="utf-8") as f:
-                f.write(json.dumps(summary, ensure_ascii=False, sort_keys=True) + "\n")
-            with (archive_dir / summary_filename).open("w", encoding="utf-8") as f:
-                json.dump(summary, f, ensure_ascii=False, indent=2, sort_keys=True)
-                f.write("\n")
-        return list(selected)
-
-    def flush_completed_before(
-        self,
-        *,
-        before_date_str: str,
-        before_hour_str: str,
-        archive_dir: str | Path,
-        batch_runs_dir: str | Path,
-        passed_images_dir: Optional[str | Path],
-        save_images: bool,
-    ) -> List[Dict[str, Any]]:
-        """Write and remove all completed hour buckets before before_date/hour.
-
-        Call this after each incoming report.  With ordered replay, this flushes
-        top-K candidates for hour H as soon as the first report from hour H+1
-        arrives, enabling regular online downstream observation processing.
-        """
-        keys_to_flush = [
-            key for key in sorted(self._records.keys())
-            if self._group_is_before(key, before_date_str, before_hour_str)
-        ]
-        selected: List[Dict[str, Any]] = []
-        for key in keys_to_flush:
-            records = self._records.pop(key, [])
-            selected.extend(self._select_from_group(key, records))
-        if not selected:
-            return []
-        return self._write_selected_records(
-            selected,
-            archive_dir=archive_dir,
-            batch_runs_dir=batch_runs_dir,
-            passed_images_dir=passed_images_dir,
-            save_images=save_images,
-        )
-
-    def write_selected_outputs(
-        self,
-        *,
-        archive_dir: str | Path,
-        batch_runs_dir: str | Path,
-        passed_images_dir: Optional[str | Path],
-        save_images: bool,
-    ) -> List[Dict[str, Any]]:
-        """Flush every remaining hour bucket, used at stream_end for final partial hour."""
-        selected = self.selected_records()
-        self._records.clear()
-        selected = self._write_selected_records(
-            selected,
-            archive_dir=archive_dir,
-            batch_runs_dir=batch_runs_dir,
-            passed_images_dir=passed_images_dir,
-            save_images=save_images,
-        )
-
-        summary = {
-            "top_k_by_modality": self.top_k_by_modality,
-            "num_selected_total_or_final_flush": len(selected),
-            "selected_by_date_hour_modality": {},
-        }
-        for record in selected:
-            key = f"{record['date_str']}/{record['hour_str']}/{record['modality']}"
-            summary["selected_by_date_hour_modality"][key] = int(summary["selected_by_date_hour_modality"].get(key, 0)) + 1
-        archive_dir = Path(archive_dir)
-        archive_dir.mkdir(parents=True, exist_ok=True)
-        with (archive_dir / "topk_selection_summary.json").open("w", encoding="utf-8") as f:
-            json.dump(summary, f, ensure_ascii=False, indent=2, sort_keys=True)
-            f.write("\n")
-        return selected
-
-
-def selected_records_by_source(selected_records: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-    """Count top-K-selected reports by data source/sensor_type.
-
-    These are the reports that would be admitted to the LLM/VLM observation
-    model in a full synchronous pipeline. In anomaly-only mode they are written
-    to selected_observations.jsonl instead of actually being sent to the model.
-    """
-    by_source: Dict[str, Dict[str, Any]] = {}
-    for record in selected_records:
-        report = record.get("report") if isinstance(record.get("report"), dict) else {}
-        output = record.get("selected_output") if isinstance(record.get("selected_output"), dict) else record.get("output")
-        if not isinstance(output, dict):
-            output = {}
-        source = str(report.get("sensor_type") or output.get("sensor_type") or "unknown")
-        modality = str(record.get("modality") or normalize_anomaly_modality(report, output))
-        entry = by_source.setdefault(source, {
-            "source": source,
-            "selected_for_observation": 0,
-            "by_modality": {},
-            "by_date_hour": {},
-            "max_score": 0.0,
-            "score_sum": 0.0,
-            "avg_score": 0.0,
-        })
-        entry["selected_for_observation"] = int(entry.get("selected_for_observation", 0)) + 1
-        entry["by_modality"][modality] = int(entry["by_modality"].get(modality, 0)) + 1
-        date_hour = f"{record.get('date_str', 'unknown_date')}/{record.get('hour_str', 'unknown_hour')}"
-        entry["by_date_hour"][date_hour] = int(entry["by_date_hour"].get(date_hour, 0)) + 1
-        try:
-            score = float(record.get("score", anomaly_output_score(output)))
-        except (TypeError, ValueError):
-            score = 0.0
-        entry["score_sum"] = float(entry.get("score_sum", 0.0)) + score
-        entry["max_score"] = max(float(entry.get("max_score", 0.0)), score)
-    for entry in by_source.values():
-        n = int(entry.get("selected_for_observation", 0))
-        entry["avg_score"] = float(entry.get("score_sum", 0.0)) / n if n else 0.0
-    return dict(sorted(by_source.items()))
-
-
-def log_selected_records_by_source(selected_records: Sequence[Dict[str, Any]], *, title: str) -> None:
-    """Print a compact table of top-K reports selected for observation."""
-    by_source = selected_records_by_source(selected_records)
-    if not by_source:
-        log(f"{title}: no top-K reports selected for observation.")
-        return
-    log(f"\n{title}")
-    header = f"{'source':24}{'selected':>10}{'modalities':>24}{'avg_score':>12}{'max_score':>12}"
-    log(header)
-    log("-" * len(header))
-    total = 0
-    for source, entry in by_source.items():
-        selected = int(entry.get("selected_for_observation", 0))
-        total += selected
-        modalities = ",".join(f"{k}:{v}" for k, v in sorted((entry.get("by_modality") or {}).items()))
-        if len(modalities) > 23:
-            modalities = modalities[:20] + "..."
-        log(
-            f"{source:24}"
-            f"{selected:>10}"
-            f"{modalities:>24}"
-            f"{float(entry.get('avg_score', 0.0)):>12.4f}"
-            f"{float(entry.get('max_score', 0.0)):>12.4f}"
-        )
-    log(f"TOTAL{'':20}{total:>10}")
-
-def apply_topk_selection_to_summary(summary: Dict[str, Any], selected_records: Sequence[Dict[str, Any]]) -> None:
-    """Make summary candidate counts reflect final top-K selection, not raw anomaly hits."""
-    by_source = summary.setdefault("by_source", {})
-    for entry in by_source.values():
-        entry["raw_candidate_for_full_observation_before_topk"] = int(entry.get("candidate_for_full_observation", 0))
-        entry["raw_filtered_by_anomaly_detection_before_topk"] = int(entry.get("filtered_by_anomaly_detection", 0))
-        total = int(entry.get("total_reports", 0))
-        entry["candidate_for_full_observation"] = 0
-        entry["filtered_by_anomaly_detection"] = total
-        entry["candidate_effect_labels"] = {}
-        entry["candidate_incident_labels"] = {}
-        entry["candidate_examples"] = []
-        entry["passed_image_candidates_saved"] = 0
-        entry["passed_image_candidate_save_errors"] = 0
-
-    for record in selected_records:
-        report = record.get("report") or {}
-        output = record.get("selected_output") or record.get("output") or {}
-        source = str(report.get("sensor_type") or output.get("sensor_type") or "unknown")
-        entry = by_source.setdefault(source, _empty_anomaly_source_summary(source))
-        entry["candidate_for_full_observation"] = int(entry.get("candidate_for_full_observation", 0)) + 1
-        entry["filtered_by_anomaly_detection"] = max(0, int(entry.get("filtered_by_anomaly_detection", 0)) - 1)
-        if len(entry["candidate_examples"]) < 5:
-            anomaly_info = output.get("anomaly_only") if isinstance(output.get("anomaly_only"), dict) else {}
-            entry["candidate_examples"].append({
-                "report_id": output.get("report_id"),
-                "report_date": output.get("report_date"),
-                "sensor_id": output.get("sensor_id"),
-                "modality": record.get("modality"),
-                "rank_in_hour_modality": record.get("rank_in_hour_modality"),
-                "anomaly_score": anomaly_info.get("anomaly_score"),
-                "observed_effects": output.get("observed_effects"),
-                "possible_incidents": output.get("possible_incidents"),
-            })
-        _increment_label_counts(entry["candidate_effect_labels"], output.get("observed_effects") or [])
-        _increment_label_counts(entry["candidate_incident_labels"], output.get("possible_incidents") or [])
-        anomaly_info = output.get("anomaly_only") if isinstance(output.get("anomaly_only"), dict) else {}
-        saved_info = anomaly_info.get("saved_candidate_image") if isinstance(anomaly_info, dict) else None
-        if isinstance(saved_info, dict):
-            if saved_info.get("status") == "saved":
-                entry["passed_image_candidates_saved"] = int(entry.get("passed_image_candidates_saved", 0)) + 1
-            elif saved_info.get("status") == "error":
-                entry["passed_image_candidate_save_errors"] = int(entry.get("passed_image_candidate_save_errors", 0)) + 1
-
-    selected_by_source = selected_records_by_source(selected_records)
-    summary["selected_for_observation_by_source"] = selected_by_source
-    summary["top_k_selection"] = {
-        "enabled": True,
-        "num_selected": len(selected_records),
-        "selected_for_observation_total": len(selected_records),
-        "selected_for_observation_by_source": selected_by_source,
-        "observation_model_dispatch": {
-            "llm_invoked_in_this_mode": False,
-            "meaning": (
-                "These top-K selected reports are the reports that would be sent to the "
-                "LLM/VLM observation model in the synchronous full pipeline. In this "
-                "anomaly-only mode they are saved to batch_runs selected_observations.jsonl."
-            ),
-        },
-        "heuristic_time_series_ranking": (
-            "Time-series reports are ranked by the anomaly detector's anomaly_score, "
-            "which is the max of threshold-rule severity, rolling robust-z anomaly score, "
-            "and optional River score. Traffic-specific severity comes primarily from low speed, "
-            "high occupancy, and traffic-prefilter severity/cooldown logic."
-        ),
-    }
-
-def save_passed_image_candidate(
-    report: Dict[str, Any],
-    output: Dict[str, Any],
-    *,
-    passed_images_dir: str | Path,
-) -> Optional[Dict[str, Any]]:
-    """Copy image candidates that pass anomaly filtering into detection/temp.
-
-    This intentionally runs in the full-pipeline process, after anomaly gating,
-    so it records exactly the images that would be candidates for full observation.
-    A JSON sidecar and index.jsonl row are written next to the copied image.
-    """
-    anomaly_info = output.get("anomaly_only") if isinstance(output.get("anomaly_only"), dict) else {}
-    if not bool(anomaly_info.get("candidate_for_full_observation")):
-        return None
-    if not _is_image_anomaly_output(report, output):
-        return None
-
-    image_path = _report_image_path(report)
-    if image_path is None:
-        return None
-    try:
-        if not image_path.exists() or not image_path.is_file():
-            return {
-                "status": "error",
-                "reason": "image_path_missing",
-                "source_image_path": str(image_path),
-            }
-
-        source = _safe_debug_filename_component(report.get("sensor_type") or output.get("sensor_type"))
-        sensor = _safe_debug_filename_component(report.get("sensor_id") or output.get("sensor_id"))
-        report_id = _safe_debug_filename_component(report.get("report_id") or output.get("report_id"))
-        timestamp = _safe_debug_filename_component(report.get("report_date") or output.get("report_date"))
-        unique = hashlib.sha1(f"{image_path.resolve()}|{report_id}".encode("utf-8", errors="replace")).hexdigest()[:10]
-        suffix = image_path.suffix.lower() or ".jpg"
-
-        out_dir = Path(passed_images_dir) / source
-        out_dir.mkdir(parents=True, exist_ok=True)
-        out_image = out_dir / f"{timestamp}__{sensor}__{report_id}__{unique}{suffix}"
-        sidecar = out_image.with_suffix(out_image.suffix + ".json")
-
-        shutil.copy2(image_path, out_image)
-        sidecar_payload = {
-            "saved_image_path": str(out_image),
-            "source_image_path": str(image_path),
-            "report": {
-                "report_id": report.get("report_id"),
-                "report_date": report.get("report_date"),
-                "sensor_id": report.get("sensor_id"),
-                "sensor_name": report.get("sensor_name"),
-                "sensor_type": report.get("sensor_type"),
-                "location": report.get("location"),
-                "metadata": report.get("metadata"),
-            },
-            "observed_effects": output.get("observed_effects"),
-            "possible_incidents": output.get("possible_incidents"),
-            "anomaly_only": anomaly_info,
-        }
-        with sidecar.open("w", encoding="utf-8") as f:
-            json.dump(sidecar_payload, f, ensure_ascii=False, indent=2, sort_keys=True)
-            f.write("\n")
-
-        index_row = {
-            "saved_image_path": str(out_image),
-            "sidecar_path": str(sidecar),
-            "source_image_path": str(image_path),
-            "report_id": report.get("report_id"),
-            "report_date": report.get("report_date"),
-            "sensor_id": report.get("sensor_id"),
-            "sensor_type": report.get("sensor_type"),
-            "anomaly_score": anomaly_info.get("anomaly_score"),
-            "observed_effects": [x.get("name") for x in (output.get("observed_effects") or []) if isinstance(x, dict)],
-            "possible_incidents": [x.get("name") for x in (output.get("possible_incidents") or []) if isinstance(x, dict)],
-        }
-        with (Path(passed_images_dir) / "index.jsonl").open("a", encoding="utf-8") as f:
-            f.write(json.dumps(index_row, ensure_ascii=False) + "\n")
-
-        return {
-            "status": "saved",
-            "saved_image_path": str(out_image),
-            "sidecar_path": str(sidecar),
-            "source_image_path": str(image_path),
-        }
-    except Exception as exc:
-        return {
-            "status": "error",
-            "reason": repr(exc),
-            "source_image_path": str(image_path),
-        }
-
-def _empty_anomaly_source_summary(source: str) -> Dict[str, Any]:
-    return {
-        "source": source,
-        "total_reports": 0,
-        "filtered_by_anomaly_detection": 0,
-        "candidate_for_full_observation": 0,
-        "candidate_effect_labels": {},
-        "candidate_incident_labels": {},
-        "anomaly_scores": {
-            "min": None,
-            "max": None,
-            "sum": 0.0,
-            "avg": 0.0,
-        },
-        "candidate_examples": [],
-        "filtered_examples": [],
-        "passed_image_candidates_saved": 0,
-        "passed_image_candidate_save_errors": 0,
-    }
-
-
-def _increment_label_counts(target: Dict[str, int], labels: Sequence[Dict[str, Any]]) -> None:
-    for item in labels:
-        if not isinstance(item, dict):
-            continue
-        name = item.get("name")
-        if not name:
-            continue
-        key = str(name)
-        target[key] = int(target.get(key, 0)) + 1
-
-
-def _update_anomaly_score_stats(score_stats: Dict[str, Any], score: float) -> None:
-    if score_stats.get("min") is None or score < float(score_stats["min"]):
-        score_stats["min"] = score
-    if score_stats.get("max") is None or score > float(score_stats["max"]):
-        score_stats["max"] = score
-    score_stats["sum"] = float(score_stats.get("sum", 0.0)) + score
-
-
-def _finalize_anomaly_source_summary(summary: Dict[str, Any]) -> Dict[str, Any]:
-    finalized = json.loads(json.dumps(summary))
-    for entry in finalized.get("by_source", {}).values():
-        total = int(entry.get("total_reports", 0))
-        score_stats = entry.get("anomaly_scores", {})
-        if total > 0:
-            score_stats["avg"] = float(score_stats.get("sum", 0.0)) / total
-        else:
-            score_stats["avg"] = 0.0
-    totals = finalized.setdefault("totals", {})
-    by_source = finalized.get("by_source", {})
-    totals["total_reports"] = sum(int(v.get("total_reports", 0)) for v in by_source.values())
-    totals["filtered_by_anomaly_detection"] = sum(int(v.get("filtered_by_anomaly_detection", 0)) for v in by_source.values())
-    totals["candidate_for_full_observation"] = sum(int(v.get("candidate_for_full_observation", 0)) for v in by_source.values())
-    return finalized
-
-
-def _write_anomaly_only_summary(path: Optional[str | Path], summary: Dict[str, Any]) -> None:
-    if path is None:
-        return
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    finalized = _finalize_anomaly_source_summary(summary)
-    with path.open("w", encoding="utf-8") as outfile:
-        json.dump(finalized, outfile, ensure_ascii=False, indent=2, sort_keys=True)
-        outfile.write("\n")
-
-
-def _print_anomaly_only_summary(summary: Dict[str, Any]) -> None:
-    finalized = _finalize_anomaly_source_summary(summary)
-    by_source = finalized.get("by_source", {})
-    if not by_source:
-        log("Anomaly-only summary: no reports processed.")
-        return
-    log("\nAnomaly-only filtering summary by source")
-    header = f"{'source':24}{'reports':>10}{'filtered':>12}{'candidates':>12}{'avg_score':>12}{'max_score':>12}"
-    log(header)
-    log("-" * len(header))
-    for source in sorted(by_source):
-        entry = by_source[source]
-        scores = entry.get("anomaly_scores", {})
-        log(
-            f"{source:24}"
-            f"{int(entry.get('total_reports', 0)):>10}"
-            f"{int(entry.get('filtered_by_anomaly_detection', 0)):>12}"
-            f"{int(entry.get('candidate_for_full_observation', 0)):>12}"
-            f"{float(scores.get('avg', 0.0)):>12.4f}"
-            f"{float(scores.get('max') or 0.0):>12.4f}"
-        )
-    totals = finalized.get("totals", {})
-    log(
-        f"TOTAL{'':20}"
-        f"{int(totals.get('total_reports', 0)):>10}"
-        f"{int(totals.get('filtered_by_anomaly_detection', 0)):>12}"
-        f"{int(totals.get('candidate_for_full_observation', 0)):>12}"
-    )
-
-
-def _anomaly_only_output_for_report(
-    report: Dict[str, Any],
-    *,
-    anomaly_detector: Any,
-    allowed_effects: Sequence[str],
-    allowed_incidents: Sequence[str],
-    anomaly_min_score_for_full_observation: float,
-    anomaly_min_effect_score: float,
-    anomaly_min_incident_score: float,
-) -> Dict[str, Any]:
-    result = anomaly_detector.detect_report(report)
-    payload = result.to_observation_model_payload(
-        allowed_effects=allowed_effects,
-        allowed_incidents=allowed_incidents,
-        min_effect_score=anomaly_min_effect_score,
-        min_incident_score=anomaly_min_incident_score,
-        include_score=True,
-    )
-    effects = payload.get("observed_effects") or []
-    incidents = payload.get("possible_incidents") or []
-    anomaly = payload.get("anomaly") if isinstance(payload.get("anomaly"), dict) else {}
-    try:
-        anomaly_score = float(anomaly.get("score", 0.0))
-    except (TypeError, ValueError):
-        anomaly_score = 0.0
-    candidate_for_full_observation = bool(
-        effects
-        or incidents
-        or anomaly_score >= float(anomaly_min_score_for_full_observation)
-    )
-    return {
-        "report_id": report.get("report_id"),
-        "report_date": report.get("report_date"),
-        "sensor_id": report.get("sensor_id"),
-        "sensor_name": report.get("sensor_name"),
-        "sensor_type": report.get("sensor_type"),
-        "location": report.get("location"),
-        "observed_effects": effects,
-        "possible_incidents": incidents,
-        "anomaly_only": {
-            "candidate_for_full_observation": candidate_for_full_observation,
-            "filtered_by_anomaly_detection": not candidate_for_full_observation,
-            "anomaly_score": anomaly_score,
-            "min_score_for_full_observation": float(anomaly_min_score_for_full_observation),
-            "min_effect_score": float(anomaly_min_effect_score),
-            "min_incident_score": float(anomaly_min_incident_score),
-            "modality": anomaly.get("modality") or result.modality,
-            "diagnostics": anomaly.get("diagnostics") or result.diagnostics,
-        },
-        "model": {
-            "name": "anomaly_only",
-            "backend": "MultimodalAnomalyDetector",
-            "llm_used": False,
-            "heavy_observation_model_used": False,
-        },
-    }
-
-
-def _update_anomaly_only_summary(summary: Dict[str, Any], report: Dict[str, Any], output: Dict[str, Any]) -> None:
-    source = str(report.get("sensor_type") or output.get("sensor_type") or "unknown")
-    by_source = summary.setdefault("by_source", {})
-    entry = by_source.setdefault(source, _empty_anomaly_source_summary(source))
-    entry["total_reports"] = int(entry.get("total_reports", 0)) + 1
-
-    anomaly_info = output.get("anomaly_only") if isinstance(output.get("anomaly_only"), dict) else {}
-    candidate = bool(anomaly_info.get("candidate_for_full_observation"))
-    if candidate:
-        entry["candidate_for_full_observation"] = int(entry.get("candidate_for_full_observation", 0)) + 1
-        if len(entry["candidate_examples"]) < 5:
-            entry["candidate_examples"].append({
-                "report_id": output.get("report_id"),
-                "report_date": output.get("report_date"),
-                "sensor_id": output.get("sensor_id"),
-                "anomaly_score": anomaly_info.get("anomaly_score"),
-                "observed_effects": output.get("observed_effects"),
-                "possible_incidents": output.get("possible_incidents"),
-            })
-    else:
-        entry["filtered_by_anomaly_detection"] = int(entry.get("filtered_by_anomaly_detection", 0)) + 1
-        if len(entry["filtered_examples"]) < 5:
-            entry["filtered_examples"].append({
-                "report_id": output.get("report_id"),
-                "report_date": output.get("report_date"),
-                "sensor_id": output.get("sensor_id"),
-                "anomaly_score": anomaly_info.get("anomaly_score"),
-            })
-
-    saved_info = anomaly_info.get("saved_candidate_image") if isinstance(anomaly_info, dict) else None
-    if isinstance(saved_info, dict):
-        if saved_info.get("status") == "saved":
-            entry["passed_image_candidates_saved"] = int(entry.get("passed_image_candidates_saved", 0)) + 1
-        elif saved_info.get("status") == "error":
-            entry["passed_image_candidate_save_errors"] = int(entry.get("passed_image_candidate_save_errors", 0)) + 1
-
-    _increment_label_counts(entry["candidate_effect_labels"], output.get("observed_effects") or [])
-    _increment_label_counts(entry["candidate_incident_labels"], output.get("possible_incidents") or [])
-    try:
-        score = float(anomaly_info.get("anomaly_score", 0.0))
-    except (TypeError, ValueError):
-        score = 0.0
-    _update_anomaly_score_stats(entry["anomaly_scores"], score)
-
-
-def serve_anomaly_only(
-    *,
-    host: str,
-    port: int,
-    max_connections: Optional[int],
-    listen_backlog: int,
-    send_acks_to_emitter: bool,
-    allowed_effects: Sequence[str],
-    allowed_incidents: Sequence[str],
-    anomaly_detector: Any,
-    anomaly_min_score_for_full_observation: float,
-    anomaly_min_effect_score: float,
-    anomaly_min_incident_score: float,
-    anomaly_outputs_path: Optional[str | Path],
-    anomaly_summary_path: Optional[str | Path],
-    print_anomaly_outputs: bool,
-    save_passed_images: bool = False,
-    passed_images_dir: Optional[str | Path] = None,
-    anomaly_archive_dir: str | Path = Path("detection/outputs/anomaly"),
-    anomaly_batch_runs_dir: str | Path = Path("detection/outputs/anomaly/batch_runs"),
-    anomaly_top_k_by_modality: Optional[Dict[str, int]] = None,
-    anomaly_cache_read: bool = True,
-    anomaly_cache_write: bool = True,
-    anomaly_write_jsonl_shards: bool = True,
-) -> int:
-    """Run only MultimodalAnomalyDetector, cache outputs, and select top-K/hour.
-
-    This mode never invokes the LLM/VLM observation backend.  It stores every
-    anomaly result and its source observation in per-date/hour shards plus a
-    per-date SQLite cache.  The final candidates for full observation are the
-    top K anomalies per hour for each modality, e.g. 8 text, 8 image, and 8
-    time-series reports per hour.
-    """
-    processed = 0
-    connection_count = 0
-    output_handle = None
-    archive = AnomalyArchive(
-        anomaly_archive_dir,
-        cache_read=anomaly_cache_read,
-        cache_write=anomaly_cache_write,
-        write_jsonl_shards=anomaly_write_jsonl_shards,
-    )
-    topk_selector = HourlyTopKAnomalySelector(
-        top_k_by_modality=anomaly_top_k_by_modality or {"text": 8, "image": 8, "timeseries": 8}
-    )
-    summary: Dict[str, Any] = {
-        "mode": "anomaly_only_topk",
-        "llm_used": False,
-        "thresholds": {
-            "min_score_for_full_observation": float(anomaly_min_score_for_full_observation),
-            "min_effect_score": float(anomaly_min_effect_score),
-            "min_incident_score": float(anomaly_min_incident_score),
-        },
-        "archive": {
-            "base_dir": str(anomaly_archive_dir),
-            "batch_runs_dir": str(anomaly_batch_runs_dir),
-            "cache_read": bool(anomaly_cache_read),
-            "cache_write": bool(anomaly_cache_write),
-            "write_jsonl_shards": bool(anomaly_write_jsonl_shards),
-        },
-        "top_k_by_modality": anomaly_top_k_by_modality or {"text": 8, "image": 8, "timeseries": 8},
-        "by_source": {},
-        "totals": {},
-    }
-    summary_written = False
-    selected_records_all: List[Dict[str, Any]] = []
-
-    if anomaly_outputs_path is not None:
-        output_path = Path(anomaly_outputs_path)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_handle = output_path.open("w", encoding="utf-8")
-
-    def finish_summary() -> None:
-        nonlocal summary_written
-        if summary_written:
-            return
-        final_selected_records = topk_selector.write_selected_outputs(
-            archive_dir=anomaly_archive_dir,
-            batch_runs_dir=anomaly_batch_runs_dir,
-            passed_images_dir=passed_images_dir,
-            save_images=save_passed_images,
-        )
-        selected_records_all.extend(final_selected_records)
-        apply_topk_selection_to_summary(summary, selected_records_all)
-        log_selected_records_by_source(
-            selected_records_all,
-            title="Final top-K reports selected for observation by source",
-        )
-        _write_anomaly_only_summary(anomaly_summary_path, summary)
-        _print_anomaly_only_summary(summary)
-        if anomaly_summary_path is not None:
-            log(f"Wrote anomaly-only top-K summary: {anomaly_summary_path}")
-        log(f"Wrote anomaly archive under: {anomaly_archive_dir}")
-        log(f"Wrote selected observations under: {anomaly_batch_runs_dir}")
-        summary_written = True
-
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server_sock:
-            server_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            server_sock.bind((host, port))
-            server_sock.listen(listen_backlog)
-            log(f"Listening in anomaly-only top-K mode on {host}:{port}")
-
-            while max_connections is None or connection_count < max_connections:
-                conn, addr = server_sock.accept()
-                connection_count += 1
-                log(f"Accepted real_emitter connection from {addr[0]}:{addr[1]}")
-
-                with conn:
-                    reader = conn.makefile("r", encoding="utf-8")
-                    writer = conn.makefile("w", encoding="utf-8", newline="\n")
-                    with reader, writer:
-                        for line_number, line in enumerate(reader, start=1):
-                            stripped = line.strip()
-                            if not stripped:
-                                continue
-                            report_id = None
-                            try:
-                                message = json.loads(stripped)
-                                if not isinstance(message, dict):
-                                    raise ValueError("JSON value is not an object")
-                                message_type = str(message.get("type") or "report").strip().lower()
-                                if message_type in {"stream_start", "real_stream_start", "incident_start"}:
-                                    reset = getattr(anomaly_detector, "reset", None) or getattr(anomaly_detector, "reset_state", None)
-                                    if callable(reset):
-                                        try:
-                                            reset()
-                                        except Exception:
-                                            pass
-                                    if send_acks_to_emitter:
-                                        send_ack(writer, ok=True, report_id=None)
-                                    continue
-                                if message_type in {"stream_end", "real_stream_end", "incident_end"}:
-                                    if send_acks_to_emitter:
-                                        send_ack(writer, ok=True, report_id=None)
-                                    finish_summary()
-                                    continue
-                                if message_type not in {"report", ""}:
-                                    raise ValueError(f"Unsupported message type in anomaly-only mode: {message_type}")
-
-                                report = normalize_report(message)
-                                report_id = report.get("report_id")
-                                cache_key = anomaly_report_cache_key(report)
-                                output = archive.get(report)
-                                if output is None:
-                                    output = _anomaly_only_output_for_report(
-                                        report,
-                                        anomaly_detector=anomaly_detector,
-                                        allowed_effects=allowed_effects,
-                                        allowed_incidents=allowed_incidents,
-                                        anomaly_min_score_for_full_observation=anomaly_min_score_for_full_observation,
-                                        anomaly_min_effect_score=anomaly_min_effect_score,
-                                        anomaly_min_incident_score=anomaly_min_incident_score,
-                                    )
-                                    cache_key = archive.put(report, output)
-                                else:
-                                    # Preserve cache hit info while ensuring current threshold fields are visible.
-                                    anomaly_info = output.setdefault("anomaly_only", {})
-                                    anomaly_info["min_score_for_full_observation"] = float(anomaly_min_score_for_full_observation)
-                                    anomaly_info["min_effect_score"] = float(anomaly_min_effect_score)
-                                    anomaly_info["min_incident_score"] = float(anomaly_min_incident_score)
-
-                                topk_selector.add(report, output, cache_key=cache_key)
-                                current_date_str, current_hour_str = anomaly_date_hour_from_report(report, output)
-                                flushed_records = topk_selector.flush_completed_before(
-                                    before_date_str=current_date_str,
-                                    before_hour_str=current_hour_str,
-                                    archive_dir=anomaly_archive_dir,
-                                    batch_runs_dir=anomaly_batch_runs_dir,
-                                    passed_images_dir=passed_images_dir,
-                                    save_images=save_passed_images,
-                                )
-                                if flushed_records:
-                                    selected_records_all.extend(flushed_records)
-                                    log(
-                                        f"Flushed {len(flushed_records)} top-K anomaly candidates for completed hour(s) "
-                                        f"before {current_date_str}T{current_hour_str}:00."
-                                    )
-                                    log_selected_records_by_source(
-                                        flushed_records,
-                                        title=(
-                                            "Top-K reports selected for observation in completed hour block(s) "
-                                            f"before {current_date_str}T{current_hour_str}:00"
-                                        ),
-                                    )
-                                _update_anomaly_only_summary(summary, report, output)
-                                processed += 1
-
-                                line_out = json.dumps(output, ensure_ascii=False)
-                                if print_anomaly_outputs:
-                                    print(line_out, flush=True)
-                                if output_handle is not None:
-                                    output_handle.write(line_out + "\n")
-                                    output_handle.flush()
-
-                                candidate = output.get("anomaly_only", {}).get("candidate_for_full_observation")
-                                modality = normalize_anomaly_modality(report, output)
-                                log(
-                                    f"Anomaly scored report {report_id}: "
-                                    f"source={output.get('sensor_type')}, modality={modality}, "
-                                    f"raw_candidate={candidate}, "
-                                    f"score={output.get('anomaly_only', {}).get('anomaly_score')}"
-                                )
-
-                                if send_acks_to_emitter:
-                                    send_ack(writer, ok=True, report_id=report_id)
-
-                            except Exception as exc:
-                                log(f"Error in anomaly-only connection {connection_count}, line {line_number}: {exc}")
-                                traceback.print_exc(file=sys.stderr)
-                                if send_acks_to_emitter:
-                                    try:
-                                        send_ack(writer, ok=False, report_id=report_id, error=str(exc))
-                                    except Exception:
-                                        pass
-
-                log(f"Real-emitter connection {connection_count} closed")
-                finish_summary()
-    finally:
-        if output_handle is not None:
-            output_handle.close()
-        archive.close()
-
-    return processed
-
 def serve_pipeline(
     *,
-    host: str,
-    port: int,
-    max_connections: Optional[int],
-    listen_backlog: int,
-    send_acks_to_emitter: bool,
+    input_jsonl: Optional[str | Path] = None,
+    input_state_path: Optional[str | Path] = None,
+    follow_input: bool = False,
+    input_poll_seconds: float = 2.0,
     allowed_effects: Sequence[str],
     allowed_incidents: Sequence[str],
     model_backend: str,
@@ -5214,11 +4055,18 @@ def serve_pipeline(
             for path in [particles_output_path, evaluation_output_path, candidate_incidents_output_path, incident_predictions_output_path, incident_compositions_output_path, current_pipeline_timings_path]:
                 truncate_path_if_exists(path)
 
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server_sock:
-            server_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            server_sock.bind((host, port))
-            server_sock.listen(listen_backlog)
-            log(f"Listening for parser reports on {host}:{port}")
+        if input_jsonl is None:
+            raise ValueError("input_jsonl is required")
+        server_source = JSONLServer(
+            Path(input_jsonl),
+            Path(input_state_path or f"{input_jsonl}.incidentlens-offset.json"),
+            follow=follow_input,
+            poll_seconds=input_poll_seconds,
+        )
+        max_connections = 1
+        send_acks_to_emitter = True
+        with server_source as server_sock:
+            log(f"Reading Urban Observations directly from {input_jsonl}; follow={follow_input}")
 
             while max_connections is None or connection_count < max_connections:
                 conn, addr = server_sock.accept()
@@ -5284,7 +4132,7 @@ def serve_pipeline(
                                 if message_type not in {"report", ""}:
                                     raise ValueError(f"Unsupported message type: {message_type}")
 
-                                report = normalize_report(message)
+                                report = normalize_input_report(message)
                                 report_id = report.get("report_id")
 
                                 if current_incident_skip_reason is not None:
@@ -5614,19 +4462,18 @@ def serve_pipeline(
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Run the streaming incident-detection pipeline. The incident type "
-            "vocabulary is required and must be a text file with one allowed "
-            "incident type per line."
+            "Run the streaming incident-detection pipeline. Normal settings come "
+            "from config.json; command-line options override them for experiments."
         )
     )
     parser.add_argument(
         "--incident-types",
         "--incident-type-list",
         dest="incident_type_list_path",
-        required=True,
+        required=False,
         type=Path,
         help=(
-            "Required path to a line-separated incident type vocabulary. "
+            "Path to a line-separated incident type vocabulary. "
             "Observation, hypothesis proposal, and incident prediction are "
             "restricted to these terms."
         ),
@@ -5635,7 +4482,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         "--baseline",
         "--method",
         dest="baseline_name",
-        default="incidentlens",
+        default=None,
         choices=[
             "incidentlens",
             "direct_observation",
@@ -5689,6 +4536,10 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--results-root", default=None, type=Path, help="Writable root containing per-method evaluation results.")
     parser.add_argument("--observation-cache-root", default=None, type=Path, help="Cache root for synthetic/by-incident observation-model outputs.")
     parser.add_argument("--real-observation-cache-root", default=None, type=Path, help="Cache root for real-data observation-model outputs.")
+    parser.add_argument("--input-jsonl", type=Path, help="Read enriched Urban Observations directly from this JSONL file.")
+    parser.add_argument("--input-state", type=Path, help="Durable byte-offset file for --input-jsonl.")
+    parser.add_argument("--follow-input", action=argparse.BooleanOptionalAction, default=None, help="Continue waiting for appended records.")
+    parser.add_argument("--input-poll-seconds", type=float, default=None, help="Polling interval used while following input.")
     parser.add_argument(
         "--skip-completed",
         dest="skip_completed",
@@ -5698,41 +4549,6 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
             "Skip incident/date cases whose final result JSONs already exist under the "
             "target evaluation/results/<method>/<results-folder>/ destination. "
             "Use --no-skip-completed to force recomputation."
-        ),
-    )
-    parser.add_argument(
-        "--anomaly-preprocessing",
-        dest="anomaly_preprocessing",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help=(
-            "Enable or disable anomaly preprocessing before expensive observation-model calls. "
-            "Default comes from the in-file ENABLE_ANOMALY_PREPROCESSING setting. "
-            "Use --anomaly-preprocessing for real-data experiments and "
-            "--no-anomaly-preprocessing for synthetic/baseline reruns when desired."
-        ),
-    )
-    parser.add_argument(
-        "--enable-anomaly-preprocessing",
-        dest="anomaly_preprocessing",
-        action="store_true",
-        help=argparse.SUPPRESS,
-    )
-    parser.add_argument(
-        "--disable-anomaly-preprocessing",
-        dest="anomaly_preprocessing",
-        action="store_false",
-        help=argparse.SUPPRESS,
-    )
-    parser.add_argument(
-        "--anomaly-skip-low-relevance",
-        dest="anomaly_skip_low_relevance",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help=(
-            "When anomaly preprocessing is enabled, allow low-relevance reports to skip the "
-            "heavy observation model. Use --no-anomaly-skip-low-relevance for timing runs "
-            "where both anomaly detection and the observation model should run on every report."
         ),
     )
     parser.add_argument(
@@ -5758,20 +4574,6 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         action=argparse.BooleanOptionalAction,
         default=None,
         help="Enable/disable writing new observation-model cache entries.",
-    )
-    parser.add_argument(
-        "--anomaly-cache-read",
-        dest="anomaly_cache_read",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Enable/disable reading anomaly-only/preprocessing cache artifacts when applicable.",
-    )
-    parser.add_argument(
-        "--anomaly-cache-write",
-        dest="anomaly_cache_write",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Enable/disable writing anomaly-only/preprocessing cache artifacts when applicable.",
     )
     parser.add_argument(
         "--lazy-negative-retrieval",
@@ -5850,7 +4652,10 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
-    BASELINE_NAME = str(args.baseline_name or "incidentlens").strip()
+    config = get_config_util()
+    detection_config = config.get("detection", {})
+    processing_config = config.get("processing", {})
+    BASELINE_NAME = str(args.baseline_name or detection_config.get("baseline", "incidentlens")).strip()
     BASELINE_CONFIG: Dict[str, Any] = {}
     if args.baseline_config is not None:
         with Path(args.baseline_config).open("r", encoding="utf-8") as infile:
@@ -5864,26 +4669,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # ------------------------------------------------------------------
     SCRIPT_DIR = Path(__file__).resolve().parent
 
-    config = get_config_util()
     configured_paths = config.get("paths", {})
     RUNTIME_ROOT = Path(
         args.runtime_root
-        or os.environ.get("INCIDENTLENS_RUNTIME_ROOT")
         or configured_paths.get("runtime_root", "detection")
     )
     RESULTS_ROOT = Path(
         args.results_root
-        or os.environ.get("INCIDENTLENS_RESULTS_ROOT")
         or configured_paths.get("results_root", "evaluation/results")
     )
     openai = config["openai"]
     openai_api_key = openai["api"]
     os.environ["OPENAI_API_KEY"] = openai_api_key
-
-    SOCKET_HOST = "127.0.0.1"
-    SOCKET_PORT = 8765
-    MAX_CONNECTIONS: Optional[int] = 1  # one batch emitter connection can contain many incident runs
-    SEND_ACKS_TO_EMITTER = True
 
     EFFECTS_PATH = SCRIPT_DIR / "observation_effects.txt"
 
@@ -5891,12 +4688,33 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # final incident prediction.  This file must contain one incident type per
     # line.  It is intentionally provided on the command line so runs cannot
     # accidentally fall back to a stale hardcoded vocabulary.
-    INCIDENT_TYPE_LIST_PATH: Path = args.incident_type_list_path.expanduser()
+    INCIDENT_TYPE_LIST_PATH = Path(
+        args.incident_type_list_path
+        or detection_config.get("incident_types", "detection/filtered_incidents.txt")
+    ).expanduser()
     if not INCIDENT_TYPE_LIST_PATH.is_absolute() and not INCIDENT_TYPE_LIST_PATH.exists():
         script_relative_incident_types = SCRIPT_DIR / INCIDENT_TYPE_LIST_PATH
         if script_relative_incident_types.exists():
             INCIDENT_TYPE_LIST_PATH = script_relative_incident_types
     INCIDENTS_PATH = INCIDENT_TYPE_LIST_PATH
+
+    input_value = args.input_jsonl or processing_config.get("enriched_stream_path")
+    if not input_value:
+        raise ValueError("config.json requires processing.enriched_stream_path (or pass --input-jsonl)")
+    args.input_jsonl = Path(input_value).expanduser()
+    args.input_state = Path(
+        args.input_state
+        or processing_config.get("input_state_path")
+        or (RUNTIME_ROOT / "state/observation-offset.json")
+    ).expanduser()
+    args.follow_input = bool(
+        detection_config.get("follow_input", True)
+        if args.follow_input is None else args.follow_input
+    )
+    args.input_poll_seconds = float(
+        detection_config.get("input_poll_seconds", 2.0)
+        if args.input_poll_seconds is None else args.input_poll_seconds
+    )
 
     OBSERVATION_OUTPUTS_PATH = RUNTIME_ROOT / "outputs/observation_model_outputs_stream.jsonl"
     # When the new synthetic_emitter sends incident_start/incident_end control messages,
@@ -5914,68 +4732,36 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # layers from separate experiments do not bleed into each other.
     OBSERVATION_ONLY_MODE = False
 
-    # Run only anomaly detection and summarize which reports would be sent to a
-    # future full observation-model pass.  This mode never invokes LLM/VLMs.
-    ANOMALY_ONLY_MODE = False
-    ANOMALY_ONLY_OUTPUTS_PATH = RUNTIME_ROOT / "outputs/anomaly_only_outputs.jsonl"
-    ANOMALY_ONLY_SUMMARY_PATH = RUNTIME_ROOT / "outputs/anomaly_only_summary.json"
-    ANOMALY_ARCHIVE_DIR = RUNTIME_ROOT / "outputs/anomaly"
-    ANOMALY_BATCH_RUNS_DIR = ANOMALY_ARCHIVE_DIR / "batch_runs"
-    ANOMALY_TOP_K_BY_MODALITY = {"text": 4, "image": 6, "timeseries": 6}
-    ANOMALY_CACHE_READ = True
-    ANOMALY_CACHE_WRITE = True
-    if args.anomaly_cache_read is not None:
-        ANOMALY_CACHE_READ = bool(args.anomaly_cache_read)
-    if args.anomaly_cache_write is not None:
-        ANOMALY_CACHE_WRITE = bool(args.anomaly_cache_write)
-    ANOMALY_WRITE_JSONL_SHARDS = True
-    PRINT_ANOMALY_OUTPUTS = False
-
     # Debugging: clear detection/temp on each pipeline start and copy image
     # candidates that pass anomaly filtering into detection/temp/passed_images.
     CLEAR_DETECTION_TEMP_ON_START = True
     DETECTION_TEMP_DIR = RUNTIME_ROOT / "temp"
-    SAVE_PASSED_ANOMALY_IMAGES = True
-    PASSED_ANOMALY_IMAGES_DIR = DETECTION_TEMP_DIR / "passed_images"
 
     # "heuristic", "openai", or "langchain". Use langchain for the normal
     # cached/full-pipeline path: cache hits bypass LLM calls, cache misses run
     # the observation model and then continue through hypothesis stages.
     MODEL_BACKEND = args.observation_model_backend or "langchain"
-    CONFIG_PATH = Path(os.environ.get("URBAN_SYSTEM_CONFIG", "./config.json"))
+    CONFIG_PATH = Path("./config.json")
     LANGCHAIN_MODEL = "gpt-5.4"
     LANGCHAIN_TEMPERATURE = None
     OPENAI_TEXT_MODEL = "gpt-4.1-mini"
     OPENAI_VISION_MODEL = "gpt-4.1-mini"
     OPENAI_TEMPERATURE = 0.0
 
-    # Optional fast anomaly preprocessing before expensive LLM/VLM observation calls.
-    # In ANOMALY_ONLY_MODE this is the only model that runs.
+    # Anomaly detection belongs to the shared Urban Observations enrichment
+    # service. These disabled values preserve the internal routing interface;
+    # IncidentLens consumes the resulting common annotations directly.
     ENABLE_ANOMALY_PREPROCESSING = False
-    if args.anomaly_preprocessing is not None:
-        ENABLE_ANOMALY_PREPROCESSING = bool(args.anomaly_preprocessing)
-    ANOMALY_CONFIG_PATH: Optional[Path] = None
-    ANOMALY_USE_TEXT_EMBEDDINGS = True
-    ANOMALY_TEXT_EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
-    ANOMALY_USE_IMAGE_CLIP = True
-    ANOMALY_CLIP_MODEL = "openai/clip-vit-base-patch32"
-    ANOMALY_USE_YOLO = False
-    ANOMALY_YOLO_MODEL = "yolov8n.pt"
-    ANOMALY_USE_RIVER = True
-    ANOMALY_TIME_WINDOW_SIZE = 96
-    ANOMALY_TIME_MIN_SAMPLES = 8
     ANOMALY_MIN_SCORE_FOR_HEAVY_MODEL = 0.25
     ANOMALY_MIN_EFFECT_SCORE = 0.30
     ANOMALY_MIN_INCIDENT_SCORE = 0.30
     ANOMALY_SKIP_LOW_RELEVANCE = True
-    if args.anomaly_skip_low_relevance is not None:
-        ANOMALY_SKIP_LOW_RELEVANCE = bool(args.anomaly_skip_low_relevance)
     ANOMALY_MERGE_CANDIDATES = True
 
-    # Optional hypothesis-aware observation routing. Disabled for now because
-    # anomaly preprocessing is also disabled; all reports go directly to the
-    # configured LLM/VLM observation backend.
-    ENABLE_HYPOTHESIS_AWARE_OBSERVATION = False
+    # Preserve the hypothesis-aware exception for shared observations: a report
+    # skipped by the common anomaly gate is force-enriched by that same shared
+    # service when it falls inside active hypothesis support.
+    ENABLE_HYPOTHESIS_AWARE_OBSERVATION = True
     HYPOTHESIS_OBSERVATION_COVERAGE_THRESHOLD = 0.05
     HYPOTHESIS_OBSERVATION_MAX_PARTICLES_TO_CHECK = 100
     # Keep this False by default so the routing decision does not itself invoke
@@ -5992,7 +4778,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ENABLE_OBSERVATION_CACHE = bool(args.observation_cache)
     OBSERVATION_CACHE_DIR = Path(
         args.observation_cache_root
-        or os.environ.get("INCIDENTLENS_OBSERVATION_CACHE_ROOT")
         or configured_paths.get("observation_cache_root", RUNTIME_ROOT / "cache/observation_model/by_incident")
     )
     # Real-emitter reports do not arrive inside synthetic incident_start/end
@@ -6000,7 +4785,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # detection/cache/observation_model/real_data/<source>/<YYYYMMDD>/.
     OBSERVATION_REAL_DATA_CACHE_DIR = Path(
         args.real_observation_cache_root
-        or os.environ.get("INCIDENTLENS_REAL_OBSERVATION_CACHE_ROOT")
         or configured_paths.get("real_observation_cache_root", RUNTIME_ROOT / "cache/observation_model/real_data")
     )
     INCIDENT_SPECIFIC_OBSERVATION_CACHE = True
@@ -6024,8 +4808,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ENABLE_HYPOTHESIS_PROPOSAL = True
     ENABLE_HYPOTHESIS_EVALUATION = True
 
-    USE_GRID_SERVER = True
-    GRID_SERVER_URL = "http://127.0.0.1:8000"
+    visualization_config = config.get("visualization", {})
+    USE_GRID_SERVER = bool(visualization_config.get("enabled", True))
+    GRID_SERVER_URL = str(visualization_config.get("url", "http://127.0.0.1:8000"))
     GRID_SERVER_TIMEOUT_SECONDS = 2.0
     GRID_CONFIG_FALLBACK_PATH = SCRIPT_DIR / "config.json"
     CLEAR_SERVER_VISUALIZATION_ON_START = True
@@ -6037,7 +4822,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # synthetic_emitter.py is only streaming reports and its own display flags
     # are left off. Ground truth is shown on step changes; sensor observations
     # are shown for every report with lat/lon.
-    DISPLAY_SENSOR_OBSERVATIONS = False
+    DISPLAY_SENSOR_OBSERVATIONS = True
     SENSOR_OBSERVATION_LAYER_NAME = "sensor_observations"
     SENSOR_OBSERVATION_CELL_KM = 0.25
     SENSOR_OBSERVATION_COLOR = "green"
@@ -6220,7 +5005,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     # Incident-specific source-cell constraints. These are separate from the
     # propagation templates: they bias where candidate source cells can be
-    # sampled using static map context stored in server.py by geo_tools.
+    # sampled using static map context stored by the grid server.
     SOURCE_CONSTRAINT_MODEL_DIR = SCRIPT_DIR / "source_constraint_models"
     SOURCE_CONSTRAINT_LAYER_SCHEMA_PATH = SCRIPT_DIR / "layer_schema.json"
     SOURCE_CONSTRAINT_BACKEND = PROP_MODEL_BACKEND  # "heuristic" or "langchain"
@@ -6251,7 +5036,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     OBSERVATION_HISTORY_MAX_RECORDS = 1000
 
     # Real-data positive-only replay skips ordinary non-anomalous reports in the
-    # online socket stream.  Lazy negative retrieval pulls back a small number of
+    # incoming enriched stream. Lazy negative retrieval pulls back a small number of
     # cached clean-negative observations inside a new particle's predicted
     # propagation footprint, preserving negative evidence without streaming every
     # PeMS station-hour.  This is only used by IncidentLens/generic propagation
@@ -6274,20 +5059,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.lazy_negative_cache_root is not None:
         LAZY_NEGATIVE_CACHE_ROOT = args.lazy_negative_cache_root
 
-    if ANOMALY_ONLY_MODE:
-        ENABLE_HYPOTHESIS_PROPOSAL = False
-        ENABLE_HYPOTHESIS_EVALUATION = False
-        ENABLE_INCIDENT_CLUSTERING = False
-        ENABLE_INCIDENT_PREDICTION = False
-        ENABLE_INCIDENT_COMPOSITION = False
-        ENABLE_HYPOTHESIS_AWARE_OBSERVATION = False
-        ENABLE_OBSERVATION_CACHE = False
-        ENABLE_ANOMALY_PREPROCESSING = True
-        log(
-            "ANOMALY_ONLY_MODE enabled: only MultimodalAnomalyDetector will run; "
-            "LLM/VLM observation calls and hypothesis/evaluation/clustering/prediction stages are disabled."
-        )
-    elif OBSERVATION_ONLY_MODE:
+    if OBSERVATION_ONLY_MODE:
         # Do not run any post-observation stages. This is intentionally kept as
         # a derived override so the normal full pipeline can be restored by
         # setting OBSERVATION_ONLY_MODE = False without editing every flag below.
@@ -6423,8 +5195,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if CLEAR_DETECTION_TEMP_ON_START:
         reset_detection_temp_dir(DETECTION_TEMP_DIR)
-    elif SAVE_PASSED_ANOMALY_IMAGES:
-        PASSED_ANOMALY_IMAGES_DIR.mkdir(parents=True, exist_ok=True)
 
     effective_model_backend, observation_backend, raw_llm = build_observation_model_backend(
         model_backend=MODEL_BACKEND,
@@ -6437,26 +5207,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
 
     anomaly_detector: Optional[Any] = None
-    if ENABLE_ANOMALY_PREPROCESSING:
-        anomaly_detector = MultimodalAnomalyDetector(
-            config_path=ANOMALY_CONFIG_PATH,
-            use_text_embeddings=ANOMALY_USE_TEXT_EMBEDDINGS,
-            text_embedding_model_name=ANOMALY_TEXT_EMBEDDING_MODEL,
-            use_image_clip=ANOMALY_USE_IMAGE_CLIP,
-            clip_model_name=ANOMALY_CLIP_MODEL,
-            use_yolo=ANOMALY_USE_YOLO,
-            yolo_model_name=ANOMALY_YOLO_MODEL,
-            use_river=ANOMALY_USE_RIVER,
-            time_window_size=ANOMALY_TIME_WINDOW_SIZE,
-            time_min_samples=ANOMALY_TIME_MIN_SAMPLES,
-        )
-        log(
-            "Anomaly preprocessing enabled: "
-            f"min_score_for_heavy_model={ANOMALY_MIN_SCORE_FOR_HEAVY_MODEL}, "
-            f"min_effect_score={ANOMALY_MIN_EFFECT_SCORE}, "
-            f"min_incident_score={ANOMALY_MIN_INCIDENT_SCORE}, "
-            f"skip_low_relevance={ANOMALY_SKIP_LOW_RELEVANCE}"
-        )
 
     observation_cache_config: Dict[str, Any] = {
         "model_backend": effective_model_backend,
@@ -6464,24 +5214,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "openai_text_model": OPENAI_TEXT_MODEL,
         "openai_vision_model": OPENAI_VISION_MODEL,
         "langchain_model": LANGCHAIN_MODEL,
-        "anomaly_preprocessing": {
-            "enabled": ENABLE_ANOMALY_PREPROCESSING,
-            "config_path": str(ANOMALY_CONFIG_PATH) if ANOMALY_CONFIG_PATH is not None else None,
-            "use_text_embeddings": ANOMALY_USE_TEXT_EMBEDDINGS,
-            "text_embedding_model": ANOMALY_TEXT_EMBEDDING_MODEL,
-            "use_image_clip": ANOMALY_USE_IMAGE_CLIP,
-            "clip_model": ANOMALY_CLIP_MODEL,
-            "use_yolo": ANOMALY_USE_YOLO,
-            "yolo_model": ANOMALY_YOLO_MODEL,
-            "use_river": ANOMALY_USE_RIVER,
-            "time_window_size": ANOMALY_TIME_WINDOW_SIZE,
-            "time_min_samples": ANOMALY_TIME_MIN_SAMPLES,
-            "min_score_for_heavy_model": ANOMALY_MIN_SCORE_FOR_HEAVY_MODEL,
-            "min_effect_score": ANOMALY_MIN_EFFECT_SCORE,
-            "min_incident_score": ANOMALY_MIN_INCIDENT_SCORE,
-            "skip_low_relevance": ANOMALY_SKIP_LOW_RELEVANCE,
-            "merge_candidates": ANOMALY_MERGE_CANDIDATES,
-        },
         "hypothesis_aware_observation": {
             "enabled": ENABLE_HYPOTHESIS_AWARE_OBSERVATION,
             "coverage_threshold": HYPOTHESIS_OBSERVATION_COVERAGE_THRESHOLD,
@@ -6501,47 +5233,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "max_active_particles": MAX_ACTIVE_PARTICLES,
         "max_proposed_particles_per_observation": MAX_PROPOSED_PARTICLES_PER_OBSERVATION,
     }
-
-    if ANOMALY_ONLY_MODE:
-        if anomaly_detector is None:
-            anomaly_detector = MultimodalAnomalyDetector(
-                config_path=ANOMALY_CONFIG_PATH,
-                use_text_embeddings=ANOMALY_USE_TEXT_EMBEDDINGS,
-                text_embedding_model_name=ANOMALY_TEXT_EMBEDDING_MODEL,
-                use_image_clip=ANOMALY_USE_IMAGE_CLIP,
-                clip_model_name=ANOMALY_CLIP_MODEL,
-                use_yolo=ANOMALY_USE_YOLO,
-                yolo_model_name=ANOMALY_YOLO_MODEL,
-                use_river=ANOMALY_USE_RIVER,
-                time_window_size=ANOMALY_TIME_WINDOW_SIZE,
-                time_min_samples=ANOMALY_TIME_MIN_SAMPLES,
-            )
-        processed = serve_anomaly_only(
-            host=SOCKET_HOST,
-            port=SOCKET_PORT,
-            max_connections=MAX_CONNECTIONS,
-            listen_backlog=1,
-            send_acks_to_emitter=SEND_ACKS_TO_EMITTER,
-            allowed_effects=allowed_effects,
-            allowed_incidents=allowed_incidents,
-            anomaly_detector=anomaly_detector,
-            anomaly_min_score_for_full_observation=ANOMALY_MIN_SCORE_FOR_HEAVY_MODEL,
-            anomaly_min_effect_score=ANOMALY_MIN_EFFECT_SCORE,
-            anomaly_min_incident_score=ANOMALY_MIN_INCIDENT_SCORE,
-            anomaly_outputs_path=ANOMALY_ONLY_OUTPUTS_PATH,
-            anomaly_summary_path=ANOMALY_ONLY_SUMMARY_PATH,
-            print_anomaly_outputs=PRINT_ANOMALY_OUTPUTS,
-            save_passed_images=SAVE_PASSED_ANOMALY_IMAGES,
-            passed_images_dir=PASSED_ANOMALY_IMAGES_DIR,
-            anomaly_archive_dir=ANOMALY_ARCHIVE_DIR,
-            anomaly_batch_runs_dir=ANOMALY_BATCH_RUNS_DIR,
-            anomaly_top_k_by_modality=ANOMALY_TOP_K_BY_MODALITY,
-            anomaly_cache_read=ANOMALY_CACHE_READ,
-            anomaly_cache_write=ANOMALY_CACHE_WRITE,
-            anomaly_write_jsonl_shards=ANOMALY_WRITE_JSONL_SHARDS,
-        )
-        log(f"Done. Anomaly-only processed {processed} reports.")
-        return 0
 
     observation_cache: Optional[ObservationModelCache] = None
     if ENABLE_OBSERVATION_CACHE:
@@ -6779,11 +5470,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
 
     processed = serve_pipeline(
-        host=SOCKET_HOST,
-        port=SOCKET_PORT,
-        max_connections=MAX_CONNECTIONS,
-        listen_backlog=1,
-        send_acks_to_emitter=SEND_ACKS_TO_EMITTER,
+        input_jsonl=args.input_jsonl,
+        input_state_path=args.input_state,
+        follow_input=args.follow_input,
+        input_poll_seconds=args.input_poll_seconds,
         allowed_effects=allowed_effects,
         allowed_incidents=allowed_incidents,
         model_backend=effective_model_backend,
@@ -6823,13 +5513,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         particle_log_sample_limit=PARTICLE_LOG_SAMPLE_LIMIT,
         grid_server=GRID_SERVER_FOR_OVERLAYS,
         grid_config=grid_config,
-        display_sensor_observations=(DISPLAY_SENSOR_OBSERVATIONS and GRID_SERVER_DISPLAY_OVERLAYS_ENABLED),
+        display_sensor_observations=(USE_GRID_SERVER and DISPLAY_SENSOR_OBSERVATIONS and GRID_SERVER_DISPLAY_OVERLAYS_ENABLED),
         sensor_observation_layer_name=SENSOR_OBSERVATION_LAYER_NAME,
         sensor_observation_cell_km=SENSOR_OBSERVATION_CELL_KM,
         sensor_observation_color=SENSOR_OBSERVATION_COLOR,
         sensor_observation_color_intensity=SENSOR_OBSERVATION_COLOR_INTENSITY,
         sensor_observation_visible=SENSOR_OBSERVATION_VISIBLE,
-        display_ground_truth=(DISPLAY_SYNTHETIC_GROUND_TRUTH and GRID_SERVER_DISPLAY_OVERLAYS_ENABLED),
+        display_ground_truth=(USE_GRID_SERVER and DISPLAY_SYNTHETIC_GROUND_TRUTH and GRID_SERVER_DISPLAY_OVERLAYS_ENABLED),
         ground_truth_filename_template=GROUND_TRUTH_FILENAME_TEMPLATE,
         ground_truth_cell_km=GROUND_TRUTH_CELL_KM,
         ground_truth_layer_prefix=GROUND_TRUTH_LAYER_PREFIX,
@@ -6902,11 +5592,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     log(f"Skip completed result destinations: {SKIP_COMPLETED_EXPERIMENTS}")
     log(f"Observation-only mode: {OBSERVATION_ONLY_MODE}")
     log(f"Observation outputs: {OBSERVATION_OUTPUTS_PATH if not INCIDENT_SPECIFIC_OUTPUTS else BATCH_OUTPUT_DIR}")
-    log(
-        f"Anomaly preprocessing: {ENABLE_ANOMALY_PREPROCESSING}; "
-        f"skip_low_relevance={ANOMALY_SKIP_LOW_RELEVANCE}; "
-        f"anomaly_cache_read={ANOMALY_CACHE_READ}; anomaly_cache_write={ANOMALY_CACHE_WRITE}"
-    )
     log(
         f"Observation cache: enabled={ENABLE_OBSERVATION_CACHE}; "
         f"read={OBSERVATION_CACHE_READ}; write={OBSERVATION_CACHE_WRITE}"

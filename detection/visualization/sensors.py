@@ -1,7 +1,6 @@
 import os
 import pandas as pd
 import json 
-# from detection.visualization.geo_tools import get_cell_data, send_data
 import requests
 import math
 from pathlib import Path

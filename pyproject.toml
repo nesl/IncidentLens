@@ -7,7 +7,9 @@ name = "incidentlens"
 version = "0.1.0"
 description = "Streaming inference of city-scale incidents from heterogeneous observations"
 requires-python = ">=3.10"
-dependencies = ["urban-observations>=0.1"]
+dependencies = [
+    "urban-observations>=0.1,<1",
+]
 
 [tool.setuptools.packages.find]
 where = ["."]

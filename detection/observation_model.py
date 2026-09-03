@@ -2307,6 +2307,8 @@ def classify_report(
 ) -> Tuple[List[ObservationLabel], List[ObservationLabel], str]:
     """Classify one normalized report into sparse effects/incidents.
 
+    Shared annotations are authoritative and bypass local observation models.
+
     When `enable_anomaly_preprocessing` is true, a persistent
     `MultimodalAnomalyDetector` first scores the report. Low-relevance reports
     can skip the expensive OpenAI/LangChain observation call entirely, while
@@ -2333,6 +2335,58 @@ def classify_report(
         )
         report["_hypothesis_context"] = context
         force_heavy_due_to_hypothesis = bool(context.get("matched")) and heavy_backend
+
+    shared_annotations = None
+    metadata = report.get("metadata") if isinstance(report.get("metadata"), dict) else {}
+    data = report.get("data") if isinstance(report.get("data"), dict) else {}
+    candidate_annotations = metadata.get("annotations") or data.get("annotations")
+    if isinstance(candidate_annotations, dict):
+        shared_annotations = candidate_annotations
+
+    if shared_annotations is not None:
+        enrichment = shared_annotations.get("enrichment")
+        status = enrichment.get("status") if isinstance(enrichment, dict) else None
+        if status in {"completed", "skipped_by_anomaly"}:
+            if status == "skipped_by_anomaly" and force_heavy_due_to_hypothesis:
+                common_observation = report.get("_common_observation")
+                if common_observation is None:
+                    raise ValueError(
+                        "hypothesis-aware forced enrichment requires the original common observation"
+                    )
+                client = report.get("_shared_enrichment_client")
+                if client is None:
+                    from processing.enrichment import EnrichmentClient
+                    client = EnrichmentClient("http://127.0.0.1:8770")
+                enriched = client.enrich(common_observation, force=True)
+                shared_annotations = enriched.value.get("annotations") or {}
+                report["_common_observation"] = enriched
+                data["annotations"] = shared_annotations
+                metadata["annotations"] = shared_annotations
+                status = (shared_annotations.get("enrichment") or {}).get("status")
+
+            payload = {
+                "observed_effects": shared_annotations.get("effects") or [],
+                "possible_incidents": shared_annotations.get("incidents") or [],
+            }
+            effects, incidents = validate_model_payload(
+                payload,
+                allowed_effects=allowed_effects,
+                allowed_incidents=allowed_incidents,
+            )
+            report["_anomaly_preprocessing"] = {
+                "enabled": True,
+                "status": "shared",
+                "decision": (
+                    "forced_shared_enrichment_due_to_active_hypothesis"
+                    if force_heavy_due_to_hypothesis else "reused_shared_enrichment"
+                ),
+                "shared_enrichment_status": status,
+                "anomaly": shared_annotations.get("anomaly") or {},
+            }
+            incidents = augment_incidents_from_effects(
+                effects, incidents, allowed_incidents=allowed_incidents,
+            )
+            return effects, incidents, "shared_enrichment"
 
     anomaly_effects: List[ObservationLabel] = []
     anomaly_incidents: List[ObservationLabel] = []
@@ -2492,10 +2546,28 @@ def make_observation_model_output(
     The output location is then the centroid of that region, so downstream
     hypothesis proposal does not skip the observation for having no coordinates.
     """
-    resolved_location, location_inference = resolve_observation_location(
-        report,
-        openai_backend=openai_backend,
-    )
+    metadata = report.get("metadata") if isinstance(report.get("metadata"), dict) else {}
+    data = report.get("data") if isinstance(report.get("data"), dict) else {}
+    annotations = metadata.get("annotations") or data.get("annotations")
+    if isinstance(annotations, dict) and isinstance(annotations.get("enrichment"), dict):
+        annotated_location = annotations.get("location")
+        report_location = report.get("location") if isinstance(report.get("location"), dict) else {}
+        resolved_location = dict(report_location)
+        if isinstance(annotated_location, dict):
+            resolved_location.update({
+                key: value for key, value in annotated_location.items()
+                if value is not None
+            })
+        # Text-only geocoding annotations must not erase coordinates supplied
+        # by the collector.
+        resolved_location.setdefault("latitude", report_location.get("latitude"))
+        resolved_location.setdefault("longitude", report_location.get("longitude"))
+        location_inference = None
+    else:
+        resolved_location, location_inference = resolve_observation_location(
+            report,
+            openai_backend=openai_backend,
+        )
     output = {
         "report_id": report.get("report_id"),
         "report_date": report.get("report_date"),
@@ -2511,6 +2583,8 @@ def make_observation_model_output(
             "sparse_output": True,
         },
     }
+    if isinstance(annotations, dict) and isinstance(annotations.get("enrichment"), dict):
+        output["annotations"] = copy.deepcopy(annotations)
     provenance = observation_output_provenance(report)
     if provenance:
         output["provenance"] = provenance
